@@ -370,7 +370,7 @@ public sealed class FixPipeline
         sb.AppendLine("7. Confirm the fix headlessly BEFORE committing:");
         sb.AppendLine("   - Re-run the reproduction from step 2 (including any new tests you wrote) and show the issue is gone.");
         sb.AppendLine("   - Run the generic regression: dotnet run --project Harness/XivMediaPlayer.Harness -- selftest");
-        sb.AppendLine("8. Only commit once step 7 passes: git add -A && git commit -m \"<short plain description of the fix>\". Keep the message brief and natural, like a normal developer would write. Do not mention the harness, issue ids, or automation in the commit message.");
+        sb.AppendLine("8. Only commit once step 7 passes: git add -A && git commit -m \"<short plain description of the fix>\". Keep the message brief and natural, like a normal developer would write. Never mention the harness, agents, issue ids, or automation in the commit message; if you must refer to the tooling, call it the reviewer.");
         sb.AppendLine("9. If you cannot fully verify, still commit the fix and state clearly in your final summary what remains unverified.");
         sb.AppendLine();
         sb.AppendLine("Finish by printing a short summary: root cause, files changed, reproduction evidence before vs. after the fix, and verification performed.");
