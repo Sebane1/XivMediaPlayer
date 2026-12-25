@@ -69,7 +69,9 @@ For the top open issue (or `--issue <id>`):
 1. Creates an isolated git worktree + branch `harness/fix-<issue>` from `baseRef`.
 2. Runs an opencode agent inside the worktree with the issue context. The agent must
    reproduce the issue headlessly *before* fixing it, then re-run the reproduction to
-   confirm the fix and only commit once it passes (red-green).
+   confirm the fix and only commit once it passes (red-green). It may write new
+   headless tests to do so, but existing verification (selftest assertions, playback
+   criteria) must not be weakened.
 3. Captures the diff (`diff.patch`, `changed-files.txt`) under
    `Harness/artifacts/fixes/<issue>/attempt-NNN/`.
 4. Verifies: builds affected projects, then runs `selftest` (headless playback).
