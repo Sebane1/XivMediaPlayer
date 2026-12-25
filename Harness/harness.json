@@ -29,7 +29,7 @@
     "useWorktree": true,
     "baseRef": "main",
     "verify": true,
-    "integrationBranch": "automated-fixes"
+    "integrationBranch": "Log-Investigated-Issues"
   },
   "playtest": {
     "stagingDirectory": "%LOCALAPPDATA%\\XivMediaPlayerHarness",

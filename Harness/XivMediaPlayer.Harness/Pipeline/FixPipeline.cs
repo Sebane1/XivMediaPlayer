@@ -290,7 +290,7 @@ public sealed class FixPipeline
     }
 
     /// <summary>
-    /// Merges a verified fix branch into the integration branch (default: automated-fixes)
+    /// Merges a verified fix branch into the integration branch (default: Log-Investigated-Issues)
     /// using a dedicated integration worktree, so the main working tree is never touched.
     /// Conflicts abort the merge and leave the fix branch intact for manual handling.
     /// </summary>

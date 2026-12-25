@@ -172,7 +172,7 @@ public sealed class AutoFixConfig
     /// Verified fix branches are merged into this integration branch (created from
     /// baseRef on first use) for human review before anything reaches baseRef/main.
     /// </summary>
-    public string IntegrationBranch { get; set; } = "automated-fixes";
+    public string IntegrationBranch { get; set; } = "Log-Investigated-Issues";
 }
 
 public sealed class PlaytestConfig
