@@ -5,3 +5,7 @@ XivMediaPlayer/bin
 XivMediaPlayer/obj
 XivMediaPlayer.Server/bin
 XivMediaPlayer.Server/obj
+Harness/XivMediaPlayer.Harness/bin
+Harness/XivMediaPlayer.Harness/obj
+Harness/artifacts
+.worktrees

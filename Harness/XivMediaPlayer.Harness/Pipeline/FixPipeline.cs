@@ -1,0 +1,434 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using XivMediaPlayer.Harness.Agent;
+
+namespace XivMediaPlayer.Harness.Pipeline;
+
+public sealed class FixOptions
+{
+    public List<string>? IssueIds;
+    public int? TopN;
+    public bool Verify = true;
+    public bool KeepWorktree = true;
+    public string? BaseRef;
+}
+
+public sealed class FixOutcome
+{
+    public required IssueRecord Issue { get; init; }
+    public required bool Success { get; init; }
+    public required string Summary { get; init; }
+    public string? WorktreePath { get; init; }
+    public string? Branch { get; init; }
+    public string? AttemptDirectory { get; init; }
+    public string? SessionId { get; init; }
+}
+
+/// <summary>
+/// Runs fix cycles: spawns an opencode agent inside an isolated git worktree,
+/// then verifies the result with builds and headless playback tests.
+/// Changes are left on a harness/fix-&lt;issue&gt; branch for human review; nothing is merged automatically.
+/// </summary>
+public sealed class FixPipeline
+{
+    private readonly HarnessConfig _config;
+    private readonly HarnessState _state;
+    private readonly HarnessLogger _log;
+    private readonly OpencodeClient _agent;
+    private readonly GitWorktree _git;
+
+    public FixPipeline(HarnessConfig config, HarnessState state, HarnessLogger log, OpencodeClient agent)
+    {
+        _config = config;
+        _state = state;
+        _log = log;
+        _agent = agent;
+        _git = new GitWorktree(config.RepoRoot, config.WorktreeRoot);
+    }
+
+    public async Task<List<FixOutcome>> RunAsync(FixOptions options, CancellationToken ct)
+    {
+        List<IssueRecord> targets = ResolveTargets(options);
+        if (targets.Count == 0)
+        {
+            _log.Warning("No issues to fix. Run 'analyze' first (with agent consultation) or pass --issue/--top.");
+            return new List<FixOutcome>();
+        }
+
+        string baseRef = options.BaseRef ?? _config.AutoFix.BaseRef;
+        if (!await _git.VerifyRefAsync(baseRef))
+        {
+            _log.Error($"Base ref '{baseRef}' does not exist. Falling back to HEAD.");
+            baseRef = "HEAD";
+        }
+
+        var outcomes = new List<FixOutcome>();
+        foreach (IssueRecord issue in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            outcomes.Add(await FixIssueAsync(issue, baseRef, options, ct));
+        }
+
+        _state.Save(_config.StateFilePath);
+        return outcomes;
+    }
+
+    private List<IssueRecord> ResolveTargets(FixOptions options)
+    {
+        if (options.IssueIds is { Count: > 0 })
+        {
+            var resolved = new List<IssueRecord>();
+            foreach (string id in options.IssueIds)
+            {
+                IssueRecord? issue = _state.FindIssue(id);
+                if (issue == null)
+                {
+                    _log.Warning($"Issue '{id}' not found in state.");
+                }
+                else
+                {
+                    resolved.Add(issue);
+                }
+            }
+
+            return resolved;
+        }
+
+        int topN = options.TopN ?? 1;
+        return _state.Issues
+            .Where(i => i.Status is IssueStatus.Open or IssueStatus.Failed)
+            .Where(i => i.Attempts.Count < _config.AutoFix.MaxAttemptsPerIssue)
+            .OrderByDescending(i => SeverityRank(i.Severity))
+            .ThenByDescending(i => i.Frequency)
+            .Take(topN)
+            .ToList();
+    }
+
+    private async Task<FixOutcome> FixIssueAsync(IssueRecord issue, string baseRef, FixOptions options, CancellationToken ct)
+    {
+        int attemptNumber = issue.Attempts.Count + 1;
+        if (attemptNumber > _config.AutoFix.MaxAttemptsPerIssue && options.IssueIds == null)
+        {
+            _log.Warning($"Issue [{issue.Id}] already has {issue.Attempts.Count} attempt(s); skipping (max {_config.AutoFix.MaxAttemptsPerIssue}).");
+            return new FixOutcome { Issue = issue, Success = false, Summary = "Max attempts reached." };
+        }
+
+        string attemptDir = Path.Combine(_config.ArtifactsDirectory, "fixes", issue.Id, $"attempt-{attemptNumber:000}");
+        Directory.CreateDirectory(attemptDir);
+
+        var attempt = new FixAttempt
+        {
+            Utc = DateTime.UtcNow,
+            BaseRef = baseRef,
+            ArtifactsDirectory = attemptDir,
+        };
+
+        issue.Status = IssueStatus.Fixing;
+        _log.Info($"=== Fix cycle for issue [{issue.Id}] '{issue.Title}' (attempt {attemptNumber}) ===");
+
+        var stopwatch = Stopwatch.StartNew();
+        string? worktreePath = null;
+        string? branch = null;
+
+        try
+        {
+            // 1. Create isolated worktree.
+            if (_config.AutoFix.UseWorktree)
+            {
+                worktreePath = _git.WorktreePathFor(issue.Id);
+                branch = _git.BranchFor(issue.Id);
+                _log.Info($"Creating worktree {worktreePath} (branch {branch} from {baseRef})...");
+                GitResult created = await _git.CreateWorktreeAsync(issue.Id, baseRef);
+                if (!created.Success)
+                {
+                    throw new InvalidOperationException($"Failed to create worktree: {created.Combined}");
+                }
+
+                attempt.WorktreePath = worktreePath;
+                attempt.Branch = branch;
+            }
+            else
+            {
+                worktreePath = _config.RepoRoot;
+                _log.Warning("Worktree isolation disabled — the agent will modify the main working tree!");
+            }
+
+            // 2. Run the fixer agent.
+            string prompt = BuildFixPrompt(issue, branch ?? "(main working tree)", baseRef);
+            await File.WriteAllTextAsync(Path.Combine(attemptDir, "prompt.txt"), prompt, ct);
+
+            _log.Info($"Launching fixer agent (timeout {_config.Opencode.FixTimeoutMinutes} min)...");
+            AgentRunResult agentResult = await _agent.RunAsync(new AgentRunOptions
+            {
+                Title = $"harness-fix-{issue.Id}-{attemptNumber:000}",
+                Prompt = prompt,
+                WorkingDirectory = worktreePath,
+                Timeout = TimeSpan.FromMinutes(_config.Opencode.FixTimeoutMinutes),
+            }, ct);
+
+            await File.WriteAllTextAsync(Path.Combine(attemptDir, "agent-output.txt"),
+                agentResult.Text + Environment.NewLine + Environment.NewLine + "--- RAW NDJSON ---" + Environment.NewLine + Truncate(agentResult.RawOutput, 2_000_000)
+                + Environment.NewLine + Environment.NewLine + "--- STDERR ---" + Environment.NewLine + agentResult.StdErr, ct);
+
+            attempt.SessionId = agentResult.SessionId;
+            attempt.AgentSucceeded = agentResult.Success;
+            _log.Info($"Fixer agent finished: success={agentResult.Success}, exit={agentResult.ExitCode}, elapsed={agentResult.Elapsed:g}, session={agentResult.SessionId ?? "n/a"}");
+
+            // 3. Capture the diff.
+            GitResult diff = await _git.GetDiffAsync(worktreePath, baseRef);
+            GitResult diffStat = await _git.GetDiffStatAsync(worktreePath, baseRef);
+            await File.WriteAllTextAsync(Path.Combine(attemptDir, "diff.patch"), Truncate(diff.StdOut, 4_000_000), ct);
+            await File.WriteAllTextAsync(Path.Combine(attemptDir, "diff-stat.txt"), diffStat.StdOut, ct);
+
+            IReadOnlyList<string> changedPaths = GitWorktree.ExtractChangedPaths(diff.StdOut, diff.StdErr);
+            await File.WriteAllLinesAsync(Path.Combine(attemptDir, "changed-files.txt"), changedPaths, ct);
+            _log.Info($"Changed files ({changedPaths.Count}): {string.Join(", ", changedPaths.Take(10))}{(changedPaths.Count > 10 ? ", ..." : string.Empty)}");
+
+            // 4. Verify: build + playtest.
+            if (options.Verify && _config.AutoFix.Verify)
+            {
+                (bool buildOk, string buildLog) = await VerifyBuildAsync(worktreePath, changedPaths, Path.Combine(attemptDir, "build.log"), ct);
+                attempt.BuildSucceeded = buildOk;
+
+                if (buildOk)
+                {
+                    (bool playtestOk, bool skipped, string playtestSummary) =
+                        await VerifyPlaybackAsync(worktreePath, Path.Combine(attemptDir, "playtest.json"), ct);
+                    attempt.PlaytestSucceeded = playtestOk;
+                    attempt.PlaytestSkipped = skipped;
+                    attempt.Summary = playtestSummary;
+                    _log.Info($"Playtest verification: passed={playtestOk}, skipped={skipped}");
+                }
+                else
+                {
+                    attempt.Summary = "Build failed after agent changes.";
+                    _log.Warning("Build verification failed — see build.log.");
+                }
+            }
+            else
+            {
+                attempt.PlaytestSkipped = true;
+                attempt.Summary = "Verification disabled.";
+            }
+
+            // 5. Determine outcome.
+            bool success = attempt.AgentSucceeded && attempt.BuildSucceeded;
+            issue.Status = success ? IssueStatus.Fixed : IssueStatus.Failed;
+            issue.Attempts.Add(attempt);
+            _state.Save(_config.StateFilePath);
+
+            stopwatch.Stop();
+            attempt.Duration = stopwatch.Elapsed;
+
+            string summary = success
+                ? $"Fix committed to {branch ?? "main working tree"}; build OK. Review the diff at {attemptDir}\\diff.patch"
+                : $"Fix cycle incomplete ({attempt.Summary}). Artifacts: {attemptDir}";
+
+            _log.Info(summary);
+            if (worktreePath != null && _config.AutoFix.UseWorktree)
+            {
+                _log.Info($"Worktree kept for review: {worktreePath} (branch {branch}). Remove with: git worktree remove --force \"{worktreePath}\"");
+                if (!options.KeepWorktree)
+                {
+                    GitResult removed = await _git.RemoveWorktreeAsync(worktreePath);
+                    _log.Info($"Worktree removal: {(removed.Success ? "ok" : removed.Combined)}");
+                }
+            }
+
+            return new FixOutcome
+            {
+                Issue = issue,
+                Success = success,
+                Summary = summary,
+                WorktreePath = _config.AutoFix.UseWorktree ? worktreePath : null,
+                Branch = branch,
+                AttemptDirectory = attemptDir,
+                SessionId = attempt.SessionId,
+            };
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            attempt.Duration = stopwatch.Elapsed;
+            attempt.Summary = ex.Message;
+            issue.Status = IssueStatus.Failed;
+            issue.Attempts.Add(attempt);
+            _state.Save(_config.StateFilePath);
+            _log.Error($"Fix cycle for [{issue.Id}] failed: {ex}");
+
+            return new FixOutcome
+            {
+                Issue = issue,
+                Success = false,
+                Summary = ex.Message,
+                AttemptDirectory = attemptDir,
+            };
+        }
+    }
+
+    private string BuildFixPrompt(IssueRecord issue, string branchName, string baseRef)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("You are an autonomous maintenance agent for the XivMediaPlayer repository (a FFXIV video player plugin, companion ASP.NET server, and a headless diagnostics harness).");
+        sb.AppendLine($"Your working directory is an isolated git worktree of the repository on branch `{branchName}` (created from `{baseRef}`). Commit your final changes to this branch. Do not push.");
+        sb.AppendLine();
+        sb.AppendLine("## Issue to fix");
+        sb.AppendLine();
+        sb.AppendLine(JsonSerializer.Serialize(issue, new JsonSerializerOptions { WriteIndented = true }));
+        sb.AppendLine();
+        sb.AppendLine("## Rules");
+        sb.AppendLine("1. Investigate before editing: find the actual code path involved (search for the error strings, read the surrounding logic).");
+        sb.AppendLine("2. Make the smallest targeted fix consistent with existing code style. No unrelated refactors, no new package dependencies.");
+        sb.AppendLine("3. Never launch FFXIV or any game. Never modify files outside this worktree. Do not modify Harness/XivMediaPlayer.Harness (the test harness itself).");
+        sb.AppendLine("4. Build every project you change:");
+        sb.AppendLine("   - dotnet build MediaPlayerCore/MediaPlayerCore.csproj -c Debug");
+        sb.AppendLine("   - dotnet build XivMediaPlayer/XivMediaPlayer.csproj -c Debug   (if plugin code changed; Dalamud SDK dev hooks are installed)");
+        sb.AppendLine("   - dotnet build XivMediaPlayer.Server/XivMediaPlayer.Server.csproj -c Debug   (if server code changed)");
+        sb.AppendLine("5. Verify playback-related changes headlessly (no game required):");
+        sb.AppendLine("   - dotnet build Harness/XivMediaPlayer.Harness/XivMediaPlayer.Harness.csproj -c Debug");
+        sb.AppendLine("   - dotnet run --project Harness/XivMediaPlayer.Harness -- selftest");
+        sb.AppendLine("   The playtest drives MediaPlayerCore directly (VLC decode → frame callbacks) and reports JSON metrics; selftest also exercises a synthetic failure path.");
+        sb.AppendLine("6. When done: git add -A && git commit -m \"fix: <title> (harness " + issue.Id + ")\"");
+        sb.AppendLine("7. If you cannot fully verify, still commit the fix and state clearly in your final summary what remains unverified.");
+        sb.AppendLine();
+        sb.AppendLine("Finish by printing a short summary: root cause, files changed, verification performed.");
+        return sb.ToString();
+    }
+
+    private async Task<(bool Ok, string Log)> VerifyBuildAsync(string worktreePath, IReadOnlyList<string> changedPaths, string logPath, CancellationToken ct)
+    {
+        var projectsToBuild = new List<string>();
+        bool anyChanged = changedPaths.Count > 0;
+
+        if (changedPaths.Any(p => p.StartsWith("MediaPlayerCore/", StringComparison.OrdinalIgnoreCase)))
+        {
+            projectsToBuild.Add("MediaPlayerCore/MediaPlayerCore.csproj");
+        }
+
+        if (changedPaths.Any(p => p.StartsWith("XivMediaPlayer/", StringComparison.OrdinalIgnoreCase) && !p.StartsWith("XivMediaPlayer.Server/", StringComparison.OrdinalIgnoreCase)))
+        {
+            projectsToBuild.Add("XivMediaPlayer/XivMediaPlayer.csproj");
+        }
+
+        if (changedPaths.Any(p => p.StartsWith("XivMediaPlayer.Server/", StringComparison.OrdinalIgnoreCase)))
+        {
+            projectsToBuild.Add("XivMediaPlayer.Server/XivMediaPlayer.Server.csproj");
+        }
+
+        // Always build the harness (it consumes MediaPlayerCore and provides the playtest tooling).
+        projectsToBuild.Add("Harness/XivMediaPlayer.Harness/XivMediaPlayer.Harness.csproj");
+
+        if (!anyChanged)
+        {
+            _log.Warning("No changed files detected — the agent may not have committed or edited anything.");
+        }
+
+        var sb = new StringBuilder();
+        bool allOk = true;
+        foreach (string project in projectsToBuild.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            _log.Info($"Verifying build: {project}");
+            (int exitCode, string output) = await RunProcessAsync("dotnet",
+                $"build \"{project}\" -c Debug --nologo -v minimal",
+                worktreePath,
+                TimeSpan.FromMinutes(10));
+            sb.AppendLine($"### dotnet build {project} (exit {exitCode})");
+            sb.AppendLine(output);
+            sb.AppendLine();
+            if (exitCode != 0)
+            {
+                allOk = false;
+            }
+        }
+
+        await File.WriteAllTextAsync(logPath, sb.ToString(), ct);
+        return (allOk, sb.ToString());
+    }
+
+    private async Task<(bool Passed, bool Skipped, string Summary)> VerifyPlaybackAsync(string worktreePath, string jsonPath, CancellationToken ct)
+    {
+        // Locate the freshly built harness exe inside the worktree.
+        string binRoot = Path.Combine(worktreePath, "Harness", "XivMediaPlayer.Harness", "bin");
+        string? exe = null;
+        if (Directory.Exists(binRoot))
+        {
+            exe = Directory.EnumerateFiles(binRoot, "XivMediaPlayer.Harness.exe", SearchOption.AllDirectories)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+
+        if (exe == null)
+        {
+            return (false, true, "Harness exe not found after build; playtest skipped.");
+        }
+
+        _log.Info($"Running headless playtest selftest: {exe}");
+        (int exitCode, string output) = await RunProcessAsync(exe,
+            $"selftest --json \"{jsonPath}\"",
+            worktreePath,
+            TimeSpan.FromMinutes(10));
+
+        return (exitCode == 0, false, $"selftest exit code {exitCode}.");
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunProcessAsync(string fileName, string arguments, string workingDirectory, TimeSpan timeout)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            Arguments = arguments,
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+
+        using var process = new Process { StartInfo = psi };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex)
+        {
+            return (-1, $"Failed to start {fileName}: {ex.Message}");
+        }
+
+        using var cts = new CancellationTokenSource(timeout);
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                process.Kill(true);
+            }
+            catch
+            {
+                // ignore
+            }
+
+            return (-2, $"Timed out after {timeout}.\n{await stdoutTask.ConfigureAwait(false)}");
+        }
+
+        string stdout = await stdoutTask.ConfigureAwait(false);
+        string stderr = await stderrTask.ConfigureAwait(false);
+        return (process.ExitCode, stdout + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : Environment.NewLine + "--- stderr ---" + Environment.NewLine + stderr));
+    }
+
+    private static int SeverityRank(string severity) => severity.ToLowerInvariant() switch
+    {
+        "high" => 3,
+        "medium" => 2,
+        "low" => 1,
+        _ => 0,
+    };
+
+    private static string Truncate(string text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text : text[..max] + "...";
+}
