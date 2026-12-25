@@ -48,6 +48,10 @@ public sealed class FixAttempt
     public bool BuildSucceeded { get; set; }
     public bool PlaytestSucceeded { get; set; }
     public bool PlaytestSkipped { get; set; }
+    /// <summary>Whether the fix branch was merged into the integration branch after verification.</summary>
+    public bool MergedToIntegration { get; set; }
+    /// <summary>Name of the integration branch the fix was merged into (if any).</summary>
+    public string? IntegrationBranch { get; set; }
     public string? Summary { get; set; }
     public string? ArtifactsDirectory { get; set; }
     public TimeSpan Duration { get; set; }

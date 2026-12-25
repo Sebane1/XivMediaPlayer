@@ -214,6 +214,20 @@ public sealed class FixPipeline
 
             // 5. Determine outcome.
             bool success = attempt.AgentSucceeded && attempt.BuildSucceeded;
+
+            // 5a. Merge verified fixes into the integration branch for human review.
+            //     Nothing ever reaches baseRef/main automatically.
+            if (success && _config.AutoFix.UseWorktree && branch != null)
+            {
+                (bool merged, string mergeNote) = await MergeIntoIntegrationAsync(issue.Id, branch, baseRef, attemptDir, ct).ConfigureAwait(false);
+                attempt.MergedToIntegration = merged;
+                attempt.IntegrationBranch = merged ? _config.AutoFix.IntegrationBranch : null;
+                if (!merged)
+                {
+                    _log.Warning($"Integration merge skipped: {mergeNote}");
+                }
+            }
+
             issue.Status = success ? IssueStatus.Fixed : IssueStatus.Failed;
             issue.Attempts.Add(attempt);
             _state.Save(_config.StateFilePath);
@@ -221,14 +235,22 @@ public sealed class FixPipeline
             stopwatch.Stop();
             attempt.Duration = stopwatch.Elapsed;
 
+            string integrationNote = attempt.MergedToIntegration
+                ? $" Merged into '{_config.AutoFix.IntegrationBranch}' for review."
+                : string.Empty;
             string summary = success
-                ? $"Fix committed to {branch ?? "main working tree"}; build OK. Review the diff at {attemptDir}\\diff.patch"
+                ? $"Fix committed to {branch ?? "main working tree"}; build OK.{integrationNote} Review the diff at {attemptDir}\\diff.patch"
                 : $"Fix cycle incomplete ({attempt.Summary}). Artifacts: {attemptDir}";
 
             _log.Info(summary);
             if (worktreePath != null && _config.AutoFix.UseWorktree)
             {
                 _log.Info($"Worktree kept for review: {worktreePath} (branch {branch}). Remove with: git worktree remove --force \"{worktreePath}\"");
+                if (attempt.MergedToIntegration)
+                {
+                    _log.Info($"Review all fixes on the '{_config.AutoFix.IntegrationBranch}' branch (integration worktree: {_config.WorktreeRoot}\\integration-{_config.AutoFix.IntegrationBranch.Replace('/', '-')}).");
+                }
+
                 if (!options.KeepWorktree)
                 {
                     GitResult removed = await _git.RemoveWorktreeAsync(worktreePath);
@@ -267,11 +289,63 @@ public sealed class FixPipeline
         }
     }
 
+    /// <summary>
+    /// Merges a verified fix branch into the integration branch (default: automated-fixes)
+    /// using a dedicated integration worktree, so the main working tree is never touched.
+    /// Conflicts abort the merge and leave the fix branch intact for manual handling.
+    /// </summary>
+    private async Task<(bool Merged, string Note)> MergeIntoIntegrationAsync(string issueId, string fixBranch, string baseRef, string attemptDir, CancellationToken ct)
+    {
+        string integrationBranch = _config.AutoFix.IntegrationBranch;
+        string integrationPath = Path.Combine(_config.WorktreeRoot, "integration-" + integrationBranch.Replace('/', '-'));
+
+        // Create the integration branch from baseRef on first use.
+        if (!await _git.BranchExistsAsync(integrationBranch).ConfigureAwait(false))
+        {
+            GitResult created = await GitWorktree.RunAsync(_config.RepoRoot, $"branch \"{integrationBranch}\" \"{baseRef}\"").ConfigureAwait(false);
+            if (!created.Success)
+            {
+                return (false, $"could not create integration branch '{integrationBranch}': {created.Combined}");
+            }
+
+            _log.Info($"Created integration branch '{integrationBranch}' from {baseRef}.");
+        }
+
+        // Ensure the integration worktree exists.
+        if (!Directory.Exists(integrationPath))
+        {
+            Directory.CreateDirectory(_config.WorktreeRoot);
+            GitResult added = await GitWorktree.RunAsync(_config.RepoRoot, $"worktree add \"{integrationPath}\" \"{integrationBranch}\"").ConfigureAwait(false);
+            if (!added.Success)
+            {
+                return (false, $"could not add integration worktree: {added.Combined}");
+            }
+        }
+
+        GitResult merge = await GitWorktree.RunAsync(integrationPath,
+            $"merge --no-ff \"{fixBranch}\" -m \"Merge fix for {issueId}\"").ConfigureAwait(false);
+
+        await File.WriteAllTextAsync(Path.Combine(attemptDir, "merge-output.txt"), merge.Combined, ct).ConfigureAwait(false);
+
+        if (merge.Success)
+        {
+            _log.Info($"Merged '{fixBranch}' into integration branch '{integrationBranch}' ({integrationPath}).");
+            return (true, string.Empty);
+        }
+
+        // Conflict or other failure: abort so the integration worktree stays clean.
+        GitResult abort = await GitWorktree.RunAsync(integrationPath, "merge --abort").ConfigureAwait(false);
+        string note = merge.Combined.Length > 500 ? merge.Combined[..500] : merge.Combined;
+        _log.Warning($"Merge of '{fixBranch}' into '{integrationBranch}' failed{(abort.Success ? " (merge aborted; worktree clean)" : " (merge --abort also failed — inspect manually)")}: {note}");
+        return (false, note);
+    }
+
     private string BuildFixPrompt(IssueRecord issue, string branchName, string baseRef)
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are an autonomous maintenance agent for the XivMediaPlayer repository (a FFXIV video player plugin, companion ASP.NET server, and a headless diagnostics harness).");
         sb.AppendLine($"Your working directory is an isolated git worktree of the repository on branch `{branchName}` (created from `{baseRef}`). Commit your final changes to this branch. Do not push.");
+        sb.AppendLine($"After your changes are verified, the harness merges this branch into the `{_config.AutoFix.IntegrationBranch}` integration branch; a human reviews that branch before anything reaches `{baseRef}`. You do not need to merge anything yourself.");
         sb.AppendLine();
         sb.AppendLine("## Issue to fix");
         sb.AppendLine();
@@ -289,7 +363,7 @@ public sealed class FixPipeline
         sb.AppendLine("   - dotnet build Harness/XivMediaPlayer.Harness/XivMediaPlayer.Harness.csproj -c Debug");
         sb.AppendLine("   - dotnet run --project Harness/XivMediaPlayer.Harness -- selftest");
         sb.AppendLine("   The playtest drives MediaPlayerCore directly (VLC decode → frame callbacks) and reports JSON metrics; selftest also exercises a synthetic failure path.");
-        sb.AppendLine("6. When done: git add -A && git commit -m \"fix: <title> (harness " + issue.Id + ")\"");
+        sb.AppendLine("6. When done: git add -A && git commit -m \"<short plain description of the fix>\". Keep the message brief and natural, like a normal developer would write. Do not mention the harness, issue ids, or automation in the commit message.");
         sb.AppendLine("7. If you cannot fully verify, still commit the fix and state clearly in your final summary what remains unverified.");
         sb.AppendLine();
         sb.AppendLine("Finish by printing a short summary: root cause, files changed, verification performed.");

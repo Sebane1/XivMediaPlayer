@@ -28,7 +28,8 @@
     "maxAttemptsPerIssue": 2,
     "useWorktree": true,
     "baseRef": "main",
-    "verify": true
+    "verify": true,
+    "integrationBranch": "automated-fixes"
   },
   "playtest": {
     "stagingDirectory": "%LOCALAPPDATA%\\XivMediaPlayerHarness",

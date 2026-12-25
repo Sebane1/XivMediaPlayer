@@ -167,6 +167,12 @@ public sealed class AutoFixConfig
 
     /// <summary>Run build + playtest verification after the agent finishes.</summary>
     public bool Verify { get; set; } = true;
+
+    /// <summary>
+    /// Verified fix branches are merged into this integration branch (created from
+    /// baseRef on first use) for human review before anything reaches baseRef/main.
+    /// </summary>
+    public string IntegrationBranch { get; set; } = "automated-fixes";
 }
 
 public sealed class PlaytestConfig

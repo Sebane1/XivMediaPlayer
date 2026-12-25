@@ -52,7 +52,14 @@ For the top open issue (or `--issue <id>`):
 3. Captures the diff (`diff.patch`, `changed-files.txt`) under
    `Harness/artifacts/fixes/<issue>/attempt-NNN/`.
 4. Verifies: builds affected projects, then runs `selftest` (headless playback).
-5. Leaves everything on the branch for human review — **nothing is merged automatically**.
+5. When the fix is verified (agent OK + build OK), merges the fix branch into the
+   **`automated-fixes`** integration branch (created from `baseRef` on first use,
+   managed in `.worktrees/integration-automated-fixes`). Conflicts abort the merge
+   and leave the fix branch intact.
+
+**Review flow:** `main` is never touched automatically. Review the accumulated fixes
+on the `automated-fixes` branch (`git log main..automated-fixes`, or browse
+`.worktrees/integration-automated-fixes`) and merge into `main` yourself when satisfied.
 
 ```powershell
 dotnet run --project Harness/XivMediaPlayer.Harness -- fix --top 1
@@ -100,7 +107,7 @@ dotnet run --project Harness/XivMediaPlayer.Harness -- selftest --json artifacts
 | `logs` | `directory`, `searchPattern`, `pollSeconds`, `debounceMs`, `processExistingOnStart` |
 | `analysis` | `windowDays`, `topErrorCount`, `minCountForIssue`, `maxPromptBytes` |
 | `opencode` | `binary`, `model`, `agent`, `autoApprove`, `archiveSessions`, timeouts, `consultIntervalMinutes` |
-| `autoFix` | `enabled`, `minSeverity`, `maxAttemptsPerIssue`, `useWorktree`, `baseRef`, `verify` |
+| `autoFix` | `enabled`, `minSeverity`, `maxAttemptsPerIssue`, `useWorktree`, `baseRef`, `verify`, `integrationBranch` |
 | `playtest` | `stagingDirectory`, `vlcPath`, `ffmpegPath`, timeouts, `sampleVideoUrls`, `sampleVideoFile`, `sampleHlsUrl` |
 
 ## VLC / ffmpeg staging
