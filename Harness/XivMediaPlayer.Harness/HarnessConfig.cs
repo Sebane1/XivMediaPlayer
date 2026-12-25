@@ -15,6 +15,7 @@ public sealed class HarnessConfig
     public AutoFixConfig AutoFix { get; set; } = new();
     public PlaytestConfig Playtest { get; set; } = new();
     public RemoteConfig Remote { get; set; } = new();
+    public BasaltConfig Basalt { get; set; } = new();
 
     /// <summary>Absolute path of the config file this instance was loaded from (if any).</summary>
     [JsonIgnore]
@@ -225,5 +226,24 @@ public sealed class RemoteConfig
 
     /// <summary>How often watch mode checks the share for new reports (seconds).</summary>
     public int PollSeconds { get; set; } = 300;
+}
+
+public sealed class BasaltConfig
+{
+    // Whether the harness makes sure the basalt LLM server is up before it consults the reviewer
+    public bool Enabled { get; set; } = true;
+
+    // Basalt install folder that holds the bin directory and the server config
+    // When empty the harness looks for a basalt folder on the desktop
+    public string Directory { get; set; } = string.Empty;
+
+    // Port basalt serves on and the harness health checks
+    public int Port { get; set; } = 1234;
+
+    // Seconds to wait for basalt to report loaded before giving up
+    public int ReadyTimeoutSeconds { get; set; } = 300;
+
+    // Seconds between health polls while waiting for basalt to load
+    public int PollSeconds { get; set; } = 3;
 }
 

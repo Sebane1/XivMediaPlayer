@@ -236,6 +236,18 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
             }
         }
 
+        if (options.ConsultReviewer)
+        {
+            try
+            {
+                await BasaltManager.EnsureRunningAsync(config, log, ct);
+            }
+            catch (Exception ex)
+            {
+                log.Warning($"basalt not available ({ex.Message}) continuing with heuristic issues");
+            }
+        }
+
         HarnessState state = HarnessState.Load(config.StateFilePath);
         var agent = new OpencodeClient(config, log);
         var pipeline = new AnalysisPipeline(config, state, log, agent);
@@ -273,6 +285,8 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
 
     private static async Task<int> RunWatchAsync(HarnessConfig config, HarnessLogger log, CancellationToken ct)
     {
+        await BasaltManager.EnsureRunningAsync(config, log, ct);
+
         HarnessState state = HarnessState.Load(config.StateFilePath);
         var agent = new OpencodeClient(config, log);
         var analysis = new AnalysisPipeline(config, state, log, agent);
@@ -322,6 +336,8 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
             log.Error("No issues in state. Run 'analyze' first to build the digest and issue list.");
             return 2;
         }
+
+        await BasaltManager.EnsureRunningAsync(config, log, ct);
 
         var agent = new OpencodeClient(config, log);
         var pipeline = new FixPipeline(config, state, log, agent);
