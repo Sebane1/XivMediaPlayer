@@ -73,6 +73,12 @@ namespace MediaPlayerCore {
     private float volumePercentage = 1;
     private float _baseVolume = 1;
     private bool _vlcWasAbleToStart;
+    /// <summary>Innermost VLC error-level log message of the current open attempt.</summary>
+    private volatile string? _lastVlcErrorMessage;
+    /// <summary>Set once VLC reports Playing for the current open attempt.</summary>
+    private volatile bool _playbackReachedPlaying;
+    /// <summary>Guards the single proxy-open retry per play attempt.</summary>
+    private bool _proxyOpenRetried;
     private bool _disposed;
     private bool _isDisposing;
     private readonly object _disposeLock = new object();
@@ -253,6 +259,81 @@ namespace MediaPlayerCore {
         || message.Contains("dav1d", StringComparison.OrdinalIgnoreCase)
         || message.Contains("Decoder feed error", StringComparison.OrdinalIgnoreCase)
         || message.Contains("Failed to set on top", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Aggregates the VLC failure context: the target URL and the innermost VLC
+    /// log message captured from libVLC.Log, instead of only generic text.
+    /// Kept on a single line because consumers only log the first line.
+    /// </summary>
+    private string BuildPlaybackErrorMessage() {
+      var message = new System.Text.StringBuilder("VLC player encountered an error during playback.");
+      string source = _soundPath ?? "";
+      if (!string.IsNullOrEmpty(source)) {
+        message.Append(" Source: ");
+        message.Append(source.Length > 200 ? source.Substring(0, 200) + "..." : source);
+      }
+      string? vlcDetail = _lastVlcErrorMessage;
+      if (!string.IsNullOrEmpty(vlcDetail)) {
+        message.Append(" | VLC detail: ");
+        message.Append(vlcDetail.Length > 300 ? vlcDetail.Substring(0, 300) + "..." : vlcDetail);
+      }
+      return message.ToString();
+    }
+
+    /// <summary>
+    /// Re-validates the StreamProxy session behind the current proxy MRL and
+    /// retries the VLC open once. Returns false when playback already started,
+    /// the source is not proxied, the session was torn down, or the single
+    /// retry was already used.
+    /// </summary>
+    private bool TryRetryProxyOpenOnce() {
+      if (_proxyOpenRetried || _disposed || _isDisposing || _vlcPlayer == null) {
+        return false;
+      }
+      _proxyOpenRetried = true;
+
+      string? sessionId = TryGetProxySessionId(_soundPath);
+      if (sessionId == null) {
+        return false;
+      }
+      if (!StreamProxy.Instance.IsSessionRegistered(sessionId)) {
+        Debug.WriteLine("[MediaObject] Proxy session was torn down before the open completed; not retrying.");
+        return false;
+      }
+
+      try {
+        Debug.WriteLine("[MediaObject] Proxy session re-validated; retrying VLC open once.");
+        return _vlcPlayer.Play();
+      } catch (Exception ex) {
+        Debug.WriteLine($"[MediaObject] Proxy open retry failed: {ex.Message}");
+        return false;
+      }
+    }
+
+    /// <summary>
+    /// Extracts the sid from a local StreamProxy MRL (http://127.0.0.1:port/...?sid=...).
+    /// </summary>
+    private static string? TryGetProxySessionId(string? mediaPath) {
+      if (string.IsNullOrEmpty(mediaPath)) {
+        return null;
+      }
+      if (!mediaPath.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+          && !mediaPath.Contains("localhost", StringComparison.OrdinalIgnoreCase)) {
+        return null;
+      }
+
+      try {
+        var uri = new Uri(mediaPath);
+        foreach (string part in uri.Query.TrimStart('?').Split('&')) {
+          string[] pair = part.Split('=', 2);
+          if (pair.Length == 2 && pair[0] == "sid" && !string.IsNullOrEmpty(pair[1])) {
+            return Uri.UnescapeDataString(pair[1]);
+          }
+        }
+      } catch { }
+
+      return null;
+    }
 
     public long Time {
       get {
@@ -465,6 +546,9 @@ namespace MediaPlayerCore {
             try {
               _soundPath = mediaPath;
               _isLiveStream = isLiveStream;
+              _lastVlcErrorMessage = null;
+              _playbackReachedPlaying = false;
+              _proxyOpenRetried = false;
               if (_isLiveStream) {
                 startTimeMs = 0;
                 slaveAudioPath = null;
@@ -506,6 +590,7 @@ namespace MediaPlayerCore {
 
                 if (e.Level >= LogLevel.Error) {
                   Debug.WriteLine($"[VLC-{e.Level}] {e.Module}: {e.Message}");
+                  _lastVlcErrorMessage = $"VLC [{e.Level}] {e.Module}: {e.Message}";
                   OnErrorReceived?.Invoke(this, new MediaError() { Exception = new Exception($"VLC [{e.Level}] {e.Module}: {e.Message}") });
                 } else if (e.Level >= LogLevel.Warning) {
                   Debug.WriteLine($"[VLC-{e.Level}] {e.Module}: {e.Message}");
@@ -588,9 +673,17 @@ namespace MediaPlayerCore {
                 _vlcPlayer.EndReached += delegate {
                   PlaybackFinished?.Invoke(this, "OK");
                 };
+                _vlcPlayer.Playing += (s, e) => {
+                  _playbackReachedPlaying = true;
+                };
                 _vlcPlayer.EncounteredError += (s, e) => {
                   Debug.WriteLine("[MediaObject] VLC EncounteredError event fired!");
-                  OnErrorReceived?.Invoke(this, new MediaError() { Exception = new Exception("VLC player encountered an error during playback.") });
+                  if (!_playbackReachedPlaying && TryRetryProxyOpenOnce()) {
+                    // The open failed before playback started; the proxy session
+                    // re-validated and the retry was accepted. Let VLC recover.
+                    return;
+                  }
+                  OnErrorReceived?.Invoke(this, new MediaError() { Exception = new Exception(BuildPlaybackErrorMessage()) });
                 };
                 if (NeedsVideoCallbacks(mediaPath, _audioOnly)) {
                     _vlcPlayer.SetVideoFormatCallbacks(VideoFormatSetup, null);
@@ -655,6 +748,9 @@ namespace MediaPlayerCore {
           if (_vlcPlayer != null) {
             _soundPath = soundPath;
             _isLiveStream = isLiveStream;
+            _lastVlcErrorMessage = null;
+            _playbackReachedPlaying = false;
+            _proxyOpenRetried = false;
             if (_isLiveStream) {
               startTimeMs = 0;
               slaveAudioPath = null;
