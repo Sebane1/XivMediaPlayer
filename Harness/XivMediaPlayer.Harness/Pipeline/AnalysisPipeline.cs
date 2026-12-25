@@ -461,9 +461,9 @@ public sealed class AnalysisPipeline
                 _state.Issues.Add(existing);
                 _log.Info($"New issue: [{existing.Id}] {ai.Title}");
             }
-            else if (existing.Status == IssueStatus.Fixed)
+            else if (existing.Status == IssueStatus.Fixed && RecurredAfterFix(existing))
             {
-                _log.Warning($"Issue [{existing.Id}] was previously fixed but reappeared in reports — marking open again.");
+                _log.Warning($"Issue [{existing.Id}] was previously fixed but new reports postdate the fix — marking open again.");
                 existing.Status = IssueStatus.Open;
             }
 
@@ -509,6 +509,40 @@ public sealed class AnalysisPipeline
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// True when any of the issue's fingerprints was last seen in a report newer
+    /// than the most recent successful fix attempt. Re-analyzing history must not
+    /// reopen an issue based on reports that predate the fix.
+    /// </summary>
+    private bool RecurredAfterFix(IssueRecord issue)
+    {
+        DateTime? lastFixUtc = null;
+        foreach (FixAttempt attempt in issue.Attempts)
+        {
+            if (attempt.AgentSucceeded && attempt.BuildSucceeded
+                && (lastFixUtc == null || attempt.Utc > lastFixUtc.Value))
+            {
+                lastFixUtc = attempt.Utc;
+            }
+        }
+
+        if (lastFixUtc == null)
+        {
+            return true;
+        }
+
+        foreach (string key in issue.FingerprintKeys)
+        {
+            if (_state.Fingerprints.TryGetValue(key, out FingerprintStats? stats)
+                && stats.LastSeenUtc > lastFixUtc.Value)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
