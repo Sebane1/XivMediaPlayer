@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using XivMediaPlayer.Harness.Agent;
+using XivMediaPlayer.Harness.Reviewer;
 
 namespace XivMediaPlayer.Harness.Pipeline;
 
@@ -35,7 +35,7 @@ public sealed class FixPipeline
     private readonly HarnessConfig _config;
     private readonly HarnessState _state;
     private readonly HarnessLogger _log;
-    private readonly OpencodeClient _agent;
+    private readonly OpencodeClient _reviewer;
     private readonly GitWorktree _git;
 
     public FixPipeline(HarnessConfig config, HarnessState state, HarnessLogger log, OpencodeClient agent)
@@ -43,7 +43,7 @@ public sealed class FixPipeline
         _config = config;
         _state = state;
         _log = log;
-        _agent = agent;
+        _reviewer = agent;
         _git = new GitWorktree(config.RepoRoot, config.WorktreeRoot);
     }
 
@@ -159,7 +159,7 @@ public sealed class FixPipeline
             await File.WriteAllTextAsync(Path.Combine(attemptDir, "prompt.txt"), prompt, ct);
 
             _log.Info($"Launching fixer agent (timeout {_config.Opencode.FixTimeoutMinutes} min)...");
-            AgentRunResult agentResult = await _agent.RunAsync(new AgentRunOptions
+            AgentRunResult reviewerResult = await _reviewer.RunAsync(new AgentRunOptions
             {
                 Title = $"harness-fix-{issue.Id}-{attemptNumber:000}",
                 Prompt = prompt,
@@ -168,12 +168,12 @@ public sealed class FixPipeline
             }, ct);
 
             await File.WriteAllTextAsync(Path.Combine(attemptDir, "agent-output.txt"),
-                agentResult.Text + Environment.NewLine + Environment.NewLine + "--- RAW NDJSON ---" + Environment.NewLine + Truncate(agentResult.RawOutput, 2_000_000)
-                + Environment.NewLine + Environment.NewLine + "--- STDERR ---" + Environment.NewLine + agentResult.StdErr, ct);
+                reviewerResult.Text + Environment.NewLine + Environment.NewLine + "--- RAW NDJSON ---" + Environment.NewLine + Truncate(reviewerResult.RawOutput, 2_000_000)
+                + Environment.NewLine + Environment.NewLine + "--- STDERR ---" + Environment.NewLine + reviewerResult.StdErr, ct);
 
-            attempt.SessionId = agentResult.SessionId;
-            attempt.AgentSucceeded = agentResult.Success;
-            _log.Info($"Fixer agent finished: success={agentResult.Success}, exit={agentResult.ExitCode}, elapsed={agentResult.Elapsed:g}, session={agentResult.SessionId ?? "n/a"}");
+            attempt.SessionId = reviewerResult.SessionId;
+            attempt.ReviewerSucceeded = reviewerResult.Success;
+            _log.Info($"Fixer agent finished: success={reviewerResult.Success}, exit={reviewerResult.ExitCode}, elapsed={reviewerResult.Elapsed:g}, session={reviewerResult.SessionId ?? "n/a"}");
 
             // 3. Capture the diff.
             GitResult diff = await _git.GetDiffAsync(worktreePath, baseRef);
@@ -215,7 +215,17 @@ public sealed class FixPipeline
             // 5. Determine outcome: agent + build must pass, and a playtest that
             //    actually ran must pass too (skipped playtests do not block).
             bool playtestGate = attempt.PlaytestSkipped || attempt.PlaytestSucceeded;
-            bool success = attempt.AgentSucceeded && attempt.BuildSucceeded && playtestGate;
+            bool success = attempt.ReviewerSucceeded && attempt.BuildSucceeded && playtestGate;
+
+            // Keep the persisted summary honest when the agent itself never finished
+            // (timeout/crash): verification results alone must not read as a full cycle.
+            if (!attempt.ReviewerSucceeded)
+            {
+                string reviewerNote = $"Reviewer did not complete (exit {reviewerResult.ExitCode}, elapsed {reviewerResult.Elapsed:g}).";
+                attempt.Summary = string.IsNullOrEmpty(attempt.Summary)
+                    ? reviewerNote
+                    : $"{reviewerNote} Verification so far: {attempt.Summary}";
+            }
 
             // 5a. Merge verified fixes into the integration branch for human review.
             //     Nothing ever reaches baseRef/main automatically.

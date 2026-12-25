@@ -18,6 +18,9 @@ namespace MediaPlayerCore
         private bool _disposed;
         private readonly object _disposeLock = new object();
 
+        // Frame generation stamp only the current generation may write LastFrame
+        public int Generation { get; set; }
+
         public IMediaGameObject CharacterObject { get; set; }
         public bool SpatialAllowed { get; set; }
 
@@ -174,7 +177,7 @@ namespace MediaPlayerCore
                                         bytesRead += read;
                                     }
 
-                                    if (bytesRead == _frameSize && !_disposed)
+                                    if (bytesRead == _frameSize && !_disposed && Generation == _parent.CurrentGeneration)
                                     {
                                           lock (_parent.FrameLock)
                                           {

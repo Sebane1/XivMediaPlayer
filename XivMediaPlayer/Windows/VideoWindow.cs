@@ -68,6 +68,15 @@ namespace XivMediaPlayer.Windows {
     /// </summary>
         private byte[] _localFrameBuffer = Array.Empty<byte>();
 
+        public void ResetForNewMedia() {
+            lock (_textureLock) {
+                _videoTexture?.Dispose();
+                _videoTexture = null;
+            }
+            _localFrameBuffer = Array.Empty<byte>();
+            _lastLoadedFrameCount = 0;
+        }
+
         public void UpdateFrame() {
       if (_disposed || _mediaManager == null) return;
 

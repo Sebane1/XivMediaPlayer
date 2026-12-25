@@ -1,5 +1,5 @@
 using System.Text;
-using XivMediaPlayer.Harness.Agent;
+using XivMediaPlayer.Harness.Reviewer;
 using XivMediaPlayer.Harness.Analysis;
 
 namespace XivMediaPlayer.Harness.Pipeline;
@@ -8,8 +8,8 @@ public sealed class AnalyzeOptions
 {
     public int? WindowDays;
     public int? TopN;
-    public bool ConsultAgent = true;
-    public bool ForceAgent = false;
+    public bool ConsultReviewer = true;
+    public bool ForceReviewer = false;
     public bool UpdateState = true;
     public string? MarkdownOutputPath;
     public string? JsonOutputPath;
@@ -22,8 +22,8 @@ public sealed class AnalyzeOutcome
     public required string JsonPath { get; init; }
     public int ParsedReportCount { get; init; }
     public int NewReportCount { get; init; }
-    public bool AgentConsulted { get; init; }
-    public string? AgentError { get; init; }
+    public bool ReviewerConsulted { get; init; }
+    public string? ReviewerError { get; init; }
     public List<IssueRecord> OpenIssues { get; init; } = new();
 }
 
@@ -37,7 +37,7 @@ public sealed class AnalysisPipeline
     private readonly HarnessConfig _config;
     private readonly HarnessState _state;
     private readonly HarnessLogger _log;
-    private readonly OpencodeClient _agent;
+    private readonly OpencodeClient _reviewer;
 
     // Parse cache: path -> (length, lastWriteUtc, parsed report)
     private readonly Dictionary<string, (long Length, DateTime WriteUtc, DiagnosticReport Report)> _parseCache =
@@ -48,7 +48,7 @@ public sealed class AnalysisPipeline
         _config = config;
         _state = state;
         _log = log;
-        _agent = agent;
+        _reviewer = agent;
     }
 
     public async Task<AnalyzeOutcome> RunAsync(AnalyzeOptions options, CancellationToken ct)
@@ -87,24 +87,24 @@ public sealed class AnalysisPipeline
             ReconcileIssueFrequencies();
         }
 
-        bool agentConsulted = false;
-        string? agentError = null;
+        bool reviewerConsulted = false;
+        string? reviewerError = null;
 
-        bool shouldConsult = options.ConsultAgent
-            && (options.ForceAgent
+        bool shouldConsult = options.ConsultReviewer
+            && (options.ForceReviewer
                 || (newReports > 0 && ConsultIntervalElapsed()));
 
         if (shouldConsult && digest.Fingerprints.Count > 0)
         {
-            (bool ok, string? err) = await ConsultAgentAsync(digest, ct);
-            agentConsulted = ok;
-            agentError = err;
+            (bool ok, string? err) = await ConsultReviewerAsync(digest, ct);
+            reviewerConsulted = ok;
+            reviewerError = err;
             if (options.UpdateState)
             {
-                _state.LastAgentConsultUtc = DateTime.UtcNow;
+                _state.LastReviewerConsultUtc = DateTime.UtcNow;
             }
         }
-        else if (options.ConsultAgent && digest.Fingerprints.Count == 0)
+        else if (options.ConsultReviewer && digest.Fingerprints.Count == 0)
         {
             _log.Info("No error fingerprints in digest; skipping agent consultation.");
         }
@@ -136,20 +136,20 @@ public sealed class AnalysisPipeline
             JsonPath = jsonPath,
             ParsedReportCount = reports.Count,
             NewReportCount = newReports,
-            AgentConsulted = agentConsulted,
-            AgentError = agentError,
+            ReviewerConsulted = reviewerConsulted,
+            ReviewerError = reviewerError,
             OpenIssues = openIssues,
         };
     }
 
     private bool ConsultIntervalElapsed()
     {
-        if (_state.LastAgentConsultUtc == null)
+        if (_state.LastReviewerConsultUtc == null)
         {
             return true;
         }
 
-        return (DateTime.UtcNow - _state.LastAgentConsultUtc.Value).TotalMinutes >= _config.Opencode.ConsultIntervalMinutes;
+        return (DateTime.UtcNow - _state.LastReviewerConsultUtc.Value).TotalMinutes >= _config.Opencode.ConsultIntervalMinutes;
     }
 
     /// <summary>
@@ -314,7 +314,7 @@ public sealed class AnalysisPipeline
         return newCount;
     }
 
-    private async Task<(bool Ok, string? Error)> ConsultAgentAsync(ErrorDigest digest, CancellationToken ct)
+    private async Task<(bool Ok, string? Error)> ConsultReviewerAsync(ErrorDigest digest, CancellationToken ct)
     {
         string digestMarkdown = digest.ToMarkdown();
         string digestPath = Path.Combine(_config.ArtifactsDirectory, $"digest-agent-{DateTime.UtcNow:yyyyMMdd-HHmmss}.md");
@@ -331,7 +331,7 @@ public sealed class AnalysisPipeline
         }
 
         _log.Info("Consulting opencode agent to condense errors into issues...");
-        AgentRunResult result = await _agent.RunAsync(new AgentRunOptions
+        AgentRunResult result = await _reviewer.RunAsync(new AgentRunOptions
         {
             Title = $"harness-summarize-{DateTime.UtcNow:yyyyMMdd-HHmmss}",
             Prompt = prompt,
@@ -348,23 +348,23 @@ public sealed class AnalysisPipeline
         if (!result.Success)
         {
             string error = result.TimedOut
-                ? $"Agent timed out after {_config.Opencode.SummarizeTimeoutMinutes} minutes."
-                : result.ErrorMessage ?? $"Agent exited with code {result.ExitCode}: {Truncate(result.StdErr, 500)}";
-            _log.Warning($"Agent consultation failed: {error}. Falling back to heuristic issues.");
+                ? $"Reviewer timed out after {_config.Opencode.SummarizeTimeoutMinutes} minutes."
+                : result.ErrorMessage ?? $"Reviewer exited with code {result.ExitCode}: {Truncate(result.StdErr, 500)}";
+            _log.Warning($"Reviewer consultation failed: {error}. Falling back to heuristic issues.");
             MergeHeuristicIssues(digest);
             return (false, error);
         }
 
-        List<AgentIssue> issues = AgentIssueParser.ParseIssues(result.Text);
+        List<ReviewerIssue> issues = ReviewerIssueParser.ParseIssues(result.Text);
         if (issues.Count == 0)
         {
-            _log.Warning("Agent returned no parseable issues; falling back to heuristic issues.");
+            _log.Warning("Reviewer returned no parseable issues; falling back to heuristic issues.");
             MergeHeuristicIssues(digest);
-            return (false, "Agent response contained no parseable JSON issues.");
+            return (false, "Reviewer response contained no parseable JSON issues.");
         }
 
-        MergeAgentIssues(digest, issues);
-        _log.Info($"Agent condensed digest into {issues.Count} issue(s). Session: {result.SessionId ?? "n/a"}");
+        MergeReviewerIssues(digest, issues);
+        _log.Info($"Reviewer condensed digest into {issues.Count} issue(s). Session: {result.SessionId ?? "n/a"}");
         return (true, null);
     }
 
@@ -434,11 +434,11 @@ public sealed class AnalysisPipeline
         return prompt;
     }
 
-    private void MergeAgentIssues(ErrorDigest digest, List<AgentIssue> agentIssues)
+    private void MergeReviewerIssues(ErrorDigest digest, List<ReviewerIssue> reviewerIssues)
     {
         Dictionary<string, int> countsByKey = digest.Fingerprints.ToDictionary(f => f.Key, f => f.Count, StringComparer.Ordinal);
 
-        foreach (AgentIssue ai in agentIssues)
+        foreach (ReviewerIssue ai in reviewerIssues)
         {
             IssueRecord? existing = _state.FindIssue(ai.Id);
             if (existing == null && ai.FingerprintKeys.Count > 0)
@@ -484,7 +484,7 @@ public sealed class AnalysisPipeline
                 string? canonical = ResolveFingerprintKey(rawKey, countsByKey);
                 if (canonical == null)
                 {
-                    _log.Warning($"Agent key for [{ai.Id}] did not match any digest fingerprint: '{Truncate(rawKey, 120)}'");
+                    _log.Warning($"Reviewer key for [{ai.Id}] did not match any digest fingerprint: '{Truncate(rawKey, 120)}'");
                     canonical = rawKey;
                 }
                 else if (!string.Equals(canonical, rawKey, StringComparison.Ordinal))
@@ -521,7 +521,7 @@ public sealed class AnalysisPipeline
         DateTime? lastFixUtc = null;
         foreach (FixAttempt attempt in issue.Attempts)
         {
-            if (attempt.AgentSucceeded && attempt.BuildSucceeded
+            if (attempt.ReviewerSucceeded && attempt.BuildSucceeded
                 && (lastFixUtc == null || attempt.Utc > lastFixUtc.Value))
             {
                 lastFixUtc = attempt.Utc;
@@ -600,7 +600,7 @@ public sealed class AnalysisPipeline
 
             var keys = group.Select(f => f.Key).ToList();
             issue.Title = $"{group.Key} errors ({keys.Count} fingerprint group)";
-            issue.Category = AgentIssueParser.NormalizeCategory(group.Key);
+            issue.Category = ReviewerIssueParser.NormalizeCategory(group.Key);
             issue.FingerprintKeys = keys;
             issue.Frequency = group.Sum(f => f.Count);
             issue.Severity = issue.Frequency >= 20 ? "high" : issue.Frequency >= 5 ? "medium" : "low";

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using XivMediaPlayer.Harness.Agent;
+using XivMediaPlayer.Harness.Reviewer;
 using XivMediaPlayer.Harness.Analysis;
 using XivMediaPlayer.Harness.Pipeline;
 using XivMediaPlayer.Harness.Playback;
@@ -44,6 +44,7 @@ public static class Program
             {
                 "analyze" => await RunAnalyzeAsync(config, log, rest, cts.Token),
                 "archive" => RunArchive(config, log, rest),
+                "pull" => RunPull(config, log, rest),
                 "watch" => await RunWatchAsync(config, log, cts.Token),
                 "fix" => await RunFixAsync(config, log, rest, cts.Token),
                 "playtest" => await RunPlaytestAsync(config, log, rest, cts.Token),
@@ -97,6 +98,11 @@ Commands:
   archive                Move already-reviewed reports to the archive directory
                          (default <logs directory>\reviewed; see logs.archiveDirectory).
     --dry-run              Only report what would be moved.
+
+  pull                   Copy new reports from the remote share into the watch directory.
+                         Dedupes by name+size against processed/archived reports, so
+                         re-pulling an unchanged corpus is a no-op.
+    --share UNC          Override remote.sharePath for this run.
 
   watch                  Continuously watch the report directory and re-analyze.
                          (Optional auto-fix per harness.json autofix section.)
@@ -157,6 +163,47 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
         return 0;
     }
 
+    private static int RunPull(HarnessConfig config, HarnessLogger log, string[] args)
+    {
+        string? shareOverride = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--share" && i + 1 < args.Length)
+            {
+                shareOverride = args[++i];
+            }
+            else
+            {
+                log.Warning($"Ignoring unknown pull option '{args[i]}'.");
+            }
+        }
+
+        if (!config.Remote.Enabled && shareOverride == null)
+        {
+            log.Error("Remote pull is disabled (set remote.enabled = true in harness.json, or pass --share UNC).");
+            return 2;
+        }
+
+        HarnessState state = HarnessState.Load(config.StateFilePath);
+        RemoteLogPuller.PullOutcome outcome = RemoteLogPuller.PullNew(config, state, log, shareOverride);
+
+        if (outcome.ShareError != null)
+        {
+            log.Error(outcome.ShareError);
+            return 1;
+        }
+
+        log.Info($"Pulled {outcome.Copied.Count} new report(s) from share " +
+                 $"(scanned {outcome.Scanned}: {outcome.SkippedKnown} already processed, " +
+                 $"{outcome.SkippedArchived} archived, {outcome.SkippedStaged} already staged).");
+        foreach (string copied in outcome.Copied)
+        {
+            log.Info($"  {Path.GetFileName(copied)}");
+        }
+
+        return 0;
+    }
+
     private static async Task<int> RunAnalyzeAsync(HarnessConfig config, HarnessLogger log, string[] args, CancellationToken ct)
     {
         var options = new AnalyzeOptions();
@@ -171,11 +218,11 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
                     options.TopN = top;
                     break;
                 case "--no-agent":
-                    options.ConsultAgent = false;
+                    options.ConsultReviewer = false;
                     break;
                 case "--force-agent":
-                    options.ConsultAgent = true;
-                    options.ForceAgent = true;
+                    options.ConsultReviewer = true;
+                    options.ForceReviewer = true;
                     break;
                 case "--markdown" when i + 1 < args.Length:
                     options.MarkdownOutputPath = args[++i];
@@ -202,13 +249,13 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
         Console.WriteLine($"Fingerprints:      {outcome.Digest.Fingerprints.Count}");
         Console.WriteLine($"Digest (markdown): {outcome.MarkdownPath}");
         Console.WriteLine($"Digest (json):     {outcome.JsonPath}");
-        if (outcome.AgentConsulted)
+        if (outcome.ReviewerConsulted)
         {
-            Console.WriteLine("Agent:           consulted; issues merged into state.");
+            Console.WriteLine("Reviewer:           consulted; issues merged into state.");
         }
-        else if (outcome.AgentError != null)
+        else if (outcome.ReviewerError != null)
         {
-            Console.WriteLine($"Agent:           FAILED ({outcome.AgentError}); heuristic issues used.");
+            Console.WriteLine($"Reviewer:           FAILED ({outcome.ReviewerError}); heuristic issues used.");
         }
 
         if (outcome.OpenIssues.Count > 0)

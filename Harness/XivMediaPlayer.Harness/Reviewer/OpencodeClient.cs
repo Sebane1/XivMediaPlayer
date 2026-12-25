@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
-namespace XivMediaPlayer.Harness.Agent;
+namespace XivMediaPlayer.Harness.Reviewer;
 
 public sealed class AgentRunOptions
 {

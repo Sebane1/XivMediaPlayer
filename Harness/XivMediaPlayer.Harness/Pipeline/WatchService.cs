@@ -14,6 +14,8 @@ public sealed class WatchService
     private readonly AnalysisPipeline _analysis;
     private readonly FixPipeline _fix;
 
+    private DateTime _lastRemotePullUtc = DateTime.MinValue;
+
     public WatchService(
         HarnessConfig config,
         HarnessState state,
@@ -56,11 +58,15 @@ public sealed class WatchService
         watcher.Start();
 
         // Baseline analysis on startup so state and fingerprints are populated.
-        await SafeAnalyzeAsync(new AnalyzeOptions { ConsultAgent = false }, ct).ConfigureAwait(false);
+        await SafeAnalyzeAsync(new AnalyzeOptions { ConsultReviewer = false }, ct).ConfigureAwait(false);
 
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(10, _config.Logs.PollSeconds)));
         while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
         {
+            // Remote share pulls stage new files into the watch directory; the local
+            // watcher picks them up on its next sweep, so no extra bookkeeping here.
+            TryPullRemote();
+
             int pending;
             lock (newReportLock)
             {
@@ -81,7 +87,7 @@ public sealed class WatchService
 
             _log.Info($"Processing batch of {batch.Count} report file(s): {string.Join(", ", batch.Select(Path.GetFileName).Take(5))}{(batch.Count > 5 ? ", ..." : string.Empty)}");
 
-            AnalyzeOutcome? outcome = await SafeAnalyzeAsync(new AnalyzeOptions { ConsultAgent = true }, ct).ConfigureAwait(false);
+            AnalyzeOutcome? outcome = await SafeAnalyzeAsync(new AnalyzeOptions { ConsultReviewer = true }, ct).ConfigureAwait(false);
 
             if (outcome != null && _config.AutoFix.Enabled)
             {
@@ -104,6 +110,41 @@ public sealed class WatchService
         {
             _log.Error($"Analysis failed: {ex.Message}");
             return null;
+        }
+    }
+
+    /// <summary>Pull new reports from the remote share when the remote cadence elapses.</summary>
+    private void TryPullRemote()
+    {
+        if (!_config.Remote.Enabled)
+        {
+            return;
+        }
+
+        double interval = Math.Max(30, _config.Remote.PollSeconds);
+        if ((DateTime.UtcNow - _lastRemotePullUtc).TotalSeconds < interval)
+        {
+            return;
+        }
+
+        _lastRemotePullUtc = DateTime.UtcNow;
+        try
+        {
+            RemoteLogPuller.PullOutcome outcome = RemoteLogPuller.PullNew(_config, _state, _log);
+            if (outcome.ShareError != null)
+            {
+                _log.Warning($"Remote pull skipped: {outcome.ShareError}");
+                return;
+            }
+
+            if (outcome.Copied.Count > 0)
+            {
+                _log.Info($"Remote pull: {outcome.Copied.Count} new report(s) staged from {_config.Remote.SharePath}.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Warning($"Remote pull failed: {ex.Message}");
         }
     }
 

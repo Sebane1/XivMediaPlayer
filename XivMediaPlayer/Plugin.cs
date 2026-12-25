@@ -2573,6 +2573,7 @@ namespace XivMediaPlayer
             EnqueueFrameworkAction(() => {
                 PrintVerbose("[Media Player] Starting Stream...");
                 _mediaErrorCount = 0; // Reset errors on successful start
+                _videoWindow?.ResetForNewMedia(); // drop stale frame buffer and texture from the previous video
             });
         }
 

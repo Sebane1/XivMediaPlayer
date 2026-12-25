@@ -44,7 +44,7 @@ public sealed class FixAttempt
     public string? Branch { get; set; }
     public string? WorktreePath { get; set; }
     public string? SessionId { get; set; }
-    public bool AgentSucceeded { get; set; }
+    public bool ReviewerSucceeded { get; set; }
     public bool BuildSucceeded { get; set; }
     public bool PlaytestSucceeded { get; set; }
     public bool PlaytestSkipped { get; set; }
@@ -89,7 +89,7 @@ public sealed class HarnessState
 {
     public int SchemaVersion { get; set; } = 1;
     public DateTime LastAnalyzedUtc { get; set; }
-    public DateTime? LastAgentConsultUtc { get; set; }
+    public DateTime? LastReviewerConsultUtc { get; set; }
     public Dictionary<string, ProcessedReport> ProcessedReports { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, FingerprintStats> Fingerprints { get; set; } = new(StringComparer.Ordinal);
     public List<IssueRecord> Issues { get; set; } = new();

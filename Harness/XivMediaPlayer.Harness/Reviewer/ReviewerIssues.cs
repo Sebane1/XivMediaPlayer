@@ -2,12 +2,12 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace XivMediaPlayer.Harness.Agent;
+namespace XivMediaPlayer.Harness.Reviewer;
 
 /// <summary>
 /// An issue as condensed by the opencode agent from the error digest.
 /// </summary>
-public sealed class AgentIssue
+public sealed class ReviewerIssue
 {
     public string Id { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
@@ -20,7 +20,7 @@ public sealed class AgentIssue
     public string ReproHint { get; set; } = string.Empty;
 }
 
-public static class AgentIssueParser
+public static class ReviewerIssueParser
 {
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
@@ -33,11 +33,11 @@ public static class AgentIssueParser
     /// Extracts a JSON array of issues (or an object with an "issues" property)
     /// from free-form LLM output. Handles markdown code fences and leading/trailing prose.
     /// </summary>
-    public static List<AgentIssue> ParseIssues(string text)
+    public static List<ReviewerIssue> ParseIssues(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return new List<AgentIssue>();
+            return new List<ReviewerIssue>();
         }
 
         string candidate = StripCodeFences(text);
@@ -59,8 +59,8 @@ public static class AgentIssueParser
                 if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("issue", out JsonElement single)
                     && single.ValueKind == JsonValueKind.Object)
                 {
-                    var list = new List<AgentIssue>();
-                    AgentIssue? one = DeserializeIssue(single);
+                    var list = new List<ReviewerIssue>();
+                    ReviewerIssue? one = DeserializeIssue(single);
                     if (one != null)
                     {
                         list.Add(one);
@@ -84,20 +84,20 @@ public static class AgentIssueParser
             }
             catch (JsonException)
             {
-                return new List<AgentIssue>();
+                return new List<ReviewerIssue>();
             }
         }
 
-        return new List<AgentIssue>();
+        return new List<ReviewerIssue>();
     }
 
-    private static List<AgentIssue> DeserializeArray(string arrayJson)
+    private static List<ReviewerIssue> DeserializeArray(string arrayJson)
     {
-        var issues = new List<AgentIssue>();
+        var issues = new List<ReviewerIssue>();
         using JsonDocument doc = JsonDocument.Parse(arrayJson);
         foreach (JsonElement element in doc.RootElement.EnumerateArray())
         {
-            AgentIssue? issue = DeserializeIssue(element);
+            ReviewerIssue? issue = DeserializeIssue(element);
             if (issue != null)
             {
                 issues.Add(issue);
@@ -107,11 +107,11 @@ public static class AgentIssueParser
         return issues;
     }
 
-    private static AgentIssue? DeserializeIssue(JsonElement element)
+    private static ReviewerIssue? DeserializeIssue(JsonElement element)
     {
         try
         {
-            AgentIssue? issue = element.Deserialize<AgentIssue>(ReadOptions);
+            ReviewerIssue? issue = element.Deserialize<ReviewerIssue>(ReadOptions);
             if (issue == null || (string.IsNullOrWhiteSpace(issue.Id) && string.IsNullOrWhiteSpace(issue.Title)))
             {
                 return null;

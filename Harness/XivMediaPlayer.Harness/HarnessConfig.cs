@@ -14,6 +14,7 @@ public sealed class HarnessConfig
     public OpencodeConfig Opencode { get; set; } = new();
     public AutoFixConfig AutoFix { get; set; } = new();
     public PlaytestConfig Playtest { get; set; } = new();
+    public RemoteConfig Remote { get; set; } = new();
 
     /// <summary>Absolute path of the config file this instance was loaded from (if any).</summary>
     [JsonIgnore]
@@ -137,7 +138,7 @@ public sealed class AnalysisConfig
     /// <summary>Fingerprints with fewer occurrences than this are still counted but flagged as noise.</summary>
     public int MinCountForIssue { get; set; } = 2;
 
-    /// <summary>Max fingerprint keys / sample lines handed to the agent.</summary>
+    /// <summary>Max fingerprint keys / sample lines handed to the reviewer.</summary>
     public int MaxPromptBytes { get; set; } = 48 * 1024;
 }
 
@@ -151,7 +152,7 @@ public sealed class OpencodeConfig
     public int SummarizeTimeoutMinutes { get; set; } = 10;
     public int FixTimeoutMinutes { get; set; } = 45;
 
-    /// <summary>Minimum minutes between agent consultations in watch mode.</summary>
+    /// <summary>Minimum minutes between reviewer consultations in watch mode.</summary>
     public int ConsultIntervalMinutes { get; set; } = 10;
 }
 
@@ -210,3 +211,19 @@ public sealed class PlaytestConfig
     /// <summary>Local sample video override. When missing, selftest downloads one into the staging dir.</summary>
     public string? SampleVideoFile { get; set; }
 }
+
+public sealed class RemoteConfig
+{
+    /// <summary>Whether the harness pulls new reports from a remote share (pull command + watch mode).</summary>
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>UNC path of the remote share holding reports (e.g. \\SERVER\DiagnosticReports).</summary>
+    public string SharePath { get; set; } = string.Empty;
+
+    /// <summary>File name pattern to consider on the share.</summary>
+    public string SearchPattern { get; set; } = "*.log";
+
+    /// <summary>How often watch mode checks the share for new reports (seconds).</summary>
+    public int PollSeconds { get; set; } = 300;
+}
+

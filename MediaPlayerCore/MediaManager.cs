@@ -34,6 +34,14 @@ namespace MediaPlayerCore {
     public int LastFrameTrueHeight { get; set; } = 0;
     public bool Invalidated { get => _invalidated; set => _invalidated = value; }
 
+    // Frame generation stamp only the stream holding the current generation may write the
+    // shared LastFrame buffer stops previous video decoders and callbacks from corrupting frames
+    private int _frameGeneration;
+    public int CurrentGeneration => _frameGeneration;
+    public int IssueNewGeneration() {
+        lock (FrameLock) { return ++_frameGeneration; }
+    }
+
     /// <summary>Optional clamp for seek targets (e.g. SABR buffer frontier).</summary>
     public Func<long, long>? SeekTimeClamper { get; set; }
 
@@ -161,6 +169,7 @@ namespace MediaPlayerCore {
                 _ffmpegStream = new FFmpegMediaObject(this, ffmpegPath);
                 _ffmpegStream.OnErrorReceived += MediaManager_OnErrorReceived;
                 _ffmpegStream.PlaybackStopped += FFmpegStream_PlaybackStopped;
+                _ffmpegStream.Generation = IssueNewGeneration();
                 _ffmpegStream.Play(url, characterObject, spatialAllowed);
             } catch (Exception e) {
                 OnErrorReceived?.Invoke(this, new MediaError() { Exception = e });
@@ -187,7 +196,9 @@ namespace MediaPlayerCore {
           OnNewMediaTriggered?.Invoke(this, EventArgs.Empty);
           if (!string.IsNullOrEmpty(audioPath)) {
             if (_playbackStreams.ContainsKey(playerObject.Name)) {
-              _playbackStreams[playerObject.Name].ChangeVideoStream(audioPath, width, startTimeMs, null, slaveAudioPath);
+              var changeTarget = _playbackStreams[playerObject.Name];
+              changeTarget.Generation = IssueNewGeneration();
+              changeTarget.ChangeVideoStream(audioPath, width, startTimeMs, null, slaveAudioPath);
             }
           }
         } catch (Exception e) {
@@ -296,9 +307,11 @@ namespace MediaPlayerCore {
               stream.PlaybackFinished += (s, e) => {
                  OnPlaybackFinished?.Invoke(this, e);
               };
+              stream.Generation = IssueNewGeneration();
               stream.Play(audioPath, _livestreamVolume, startTimeMs, httpHeaders, slaveAudioPath, isLiveStream);
             }
           } else {
+             stream.Generation = IssueNewGeneration();
              stream.ChangeVideoStream(audioPath, LastFrameWidth, startTimeMs, httpHeaders, slaveAudioPath, isLiveStream);
           }
       }

@@ -83,6 +83,9 @@ namespace MediaPlayerCore {
     private bool _isDisposing;
     private readonly object _disposeLock = new object();
 
+    // Frame generation stamp only the stream holding the current MediaManager generation may write LastFrame
+    public int Generation { get; set; }
+
     private bool _audioOnly;
     private long _pendingResumeSeekMs;
     private int _audioVisualSampleBytes;
@@ -936,6 +939,7 @@ namespace MediaPlayerCore {
             if (_disposed) return;
             try {
               lock (_parent.FrameLock) {
+                if (Generation != _parent.CurrentGeneration) return; // stale stream superseded by a newer video drop frame
                 int totalBytes = (int)(_pitch * _lines);
                 if (_parent.LastFrame.Length != totalBytes) {
                     _parent.LastFrame = new byte[totalBytes];
