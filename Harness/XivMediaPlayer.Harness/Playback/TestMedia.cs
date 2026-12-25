@@ -27,7 +27,13 @@ public static class TestMedia
     /// </summary>
     public static async Task<string?> EnsureSampleVideoAsync(HarnessConfig config, HarnessLogger log, CancellationToken ct)
     {
-        string staging = Path.GetFullPath(config.Playtest.StagingDirectory);
+        // Path.GetFullPath does not expand environment variables; expand first.
+        string staging = Environment.ExpandEnvironmentVariables(config.Playtest.StagingDirectory);
+        if (!Path.IsPathRooted(staging))
+        {
+            staging = Path.GetFullPath(staging);
+        }
+
         Directory.CreateDirectory(staging);
 
         string configured = config.Playtest.SampleVideoFile ?? string.Empty;

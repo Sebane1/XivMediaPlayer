@@ -166,6 +166,7 @@ public static class VlcStager
                 FileName = "where.exe",
                 Arguments = "ffmpeg",
                 RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
