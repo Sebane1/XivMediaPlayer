@@ -41,6 +41,13 @@ namespace MediaPlayerCore
             public Dictionary<string, string> Headers { get; set; }
             public HttpClient Client { get; set; }
             public TemporaryMediaCache? Cache { get; set; }
+
+            /// <summary>
+            /// When the sid mapping was committed. Sessions younger than the
+            /// teardown grace window are kept by ClearSessions so an in-flight
+            /// VLC open is not orphaned mid-registration.
+            /// </summary>
+            public DateTime CreatedUtc { get; } = DateTime.UtcNow;
         }
 
         /// <summary>
@@ -211,22 +218,28 @@ namespace MediaPlayerCore
             _cts = new CancellationTokenSource();
         }
 
-        public void Start()
+        /// <summary>
+        /// Starts the proxy listener. Returns true only when the listener is
+        /// actually accepting, so callers never hand out an MRL bound to a dead
+        /// port (which makes VLC fail with "input can't be opened").
+        /// </summary>
+        public bool Start()
         {
             if (IsWineRuntime)
             {
-                StartWineListener();
-                return;
+                return StartWineListener();
             }
-            if (_listener.IsListening) return;
+            if (_listener.IsListening) return true;
             try
             {
                 _listener.Start();
                 Task.Run(() => AcceptLoop(_cts.Token));
+                return _listener.IsListening;
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[StreamProxy] Failed to start listener: {ex.Message}");
+                return false;
             }
         }
 
@@ -236,7 +249,14 @@ namespace MediaPlayerCore
             // is where the HTTP range/cache proxy is needed. Leave HLS direct
             // until its playlist rewriter is moved to the same transport.
             if (IsWineRuntime) return m3u8Url;
-            Start();
+            if (!Start())
+            {
+                // Never hand VLC an MRL bound to a listener that never came up;
+                // direct playback is the only viable fallback.
+                System.Diagnostics.Debug.WriteLine(
+                    $"[StreamProxy] Listener unavailable; playing HLS directly: {m3u8Url[..Math.Min(m3u8Url.Length, 120)]}...");
+                return m3u8Url;
+            }
             ClearSessions();
             string sessionId = Guid.NewGuid().ToString("N");
 
@@ -356,7 +376,14 @@ namespace MediaPlayerCore
                 return mediaUrl;
             }
 
-            Start();
+            if (!Start())
+            {
+                // Never hand VLC an MRL bound to a listener that never came up;
+                // direct playback is the only viable fallback.
+                System.Diagnostics.Debug.WriteLine(
+                    $"[StreamProxy] Listener unavailable; playing directly: {mediaUrl[..Math.Min(mediaUrl.Length, 120)]}...");
+                return mediaUrl;
+            }
             ClearSessions();
             string sessionId = Guid.NewGuid().ToString("N");
             
@@ -475,13 +502,23 @@ namespace MediaPlayerCore
             }
         }
 
-        private void StartWineListener()
+        private bool StartWineListener()
         {
-            if (_wineListener != null) return;
-            _wineListener = new TcpListener(IPAddress.Loopback, 0);
-            _wineListener.Start();
-            _port = ((IPEndPoint)_wineListener.LocalEndpoint).Port;
-            Task.Run(() => WineAcceptLoop(_cts.Token));
+            if (_wineListener != null) return true;
+            try
+            {
+                _wineListener = new TcpListener(IPAddress.Loopback, 0);
+                _wineListener.Start();
+                _port = ((IPEndPoint)_wineListener.LocalEndpoint).Port;
+                Task.Run(() => WineAcceptLoop(_cts.Token));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StreamProxy] Failed to start Wine listener: {ex.Message}");
+                _wineListener = null;
+                return false;
+            }
         }
 
         private async Task WineAcceptLoop(CancellationToken token)
@@ -909,9 +946,42 @@ namespace MediaPlayerCore
         }
 
         /// <summary>
-        /// Releases all proxy sessions and their HttpClients.
+        /// Fresh sid mappings are protected from teardown for this long. A
+        /// registration and the VLC open that follows it can interleave with a
+        /// teardown triggered by another stream switch; disposing the session in
+        /// that window makes VLC fail with "input can't be opened". Skipped
+        /// sessions are reaped by the next clear once they age out.
+        /// </summary>
+        private static readonly TimeSpan SessionTeardownGrace = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// True while <paramref name="sessionId"/> still maps to a live session.
+        /// MediaObject re-validates a proxy MRL with this before retrying an open.
+        /// </summary>
+        public bool IsSessionRegistered(string? sessionId)
+        {
+            return !string.IsNullOrEmpty(sessionId) && _sessions.ContainsKey(sessionId);
+        }
+
+        /// <summary>
+        /// Releases all proxy sessions and their HttpClients. Sessions committed
+        /// within the teardown grace window are kept so an in-flight VLC open is
+        /// not orphaned; they are reaped by a later clear.
         /// </summary>
         public void ClearSessions()
+        {
+            DateTime cutoff = DateTime.UtcNow - SessionTeardownGrace;
+            foreach (string sessionId in _sessions.Keys.ToArray())
+            {
+                if (_sessions.TryGetValue(sessionId, out var session) && session.CreatedUtc >= cutoff)
+                {
+                    continue;
+                }
+                RemoveSession(sessionId);
+            }
+        }
+
+        private void RemoveAllSessions()
         {
             foreach (string sessionId in _sessions.Keys.ToArray())
             {
@@ -933,7 +1003,7 @@ namespace MediaPlayerCore
             _cts?.Cancel();
             try { _listener?.Stop(); _listener?.Close(); } catch { }
             try { _wineListener?.Stop(); } catch { }
-            ClearSessions();
+            RemoveAllSessions();
         }
 
         private static bool DetectWineRuntime()
