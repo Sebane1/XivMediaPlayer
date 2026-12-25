@@ -8,4 +8,6 @@ XivMediaPlayer.Server/obj
 Harness/XivMediaPlayer.Harness/bin
 Harness/XivMediaPlayer.Harness/obj
 Harness/artifacts
+tests/XivMediaPlayer.Compositing.Tests/bin
+tests/XivMediaPlayer.Compositing.Tests/obj
 .worktrees

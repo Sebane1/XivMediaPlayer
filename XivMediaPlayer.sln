@@ -13,6 +13,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Harness", "Harness", "{706E
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XivMediaPlayer.Harness", "Harness\XivMediaPlayer.Harness\XivMediaPlayer.Harness.csproj", "{8EA22F07-3305-4729-9AB9-F7194ABD5270}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "XivMediaPlayer.Compositing.Tests", "tests\XivMediaPlayer.Compositing.Tests\XivMediaPlayer.Compositing.Tests.csproj", "{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -71,6 +73,18 @@ Global
 		{8EA22F07-3305-4729-9AB9-F7194ABD5270}.Release|Any CPU.Build.0 = Release|Any CPU
 		{8EA22F07-3305-4729-9AB9-F7194ABD5270}.Release|x86.ActiveCfg = Release|Any CPU
 		{8EA22F07-3305-4729-9AB9-F7194ABD5270}.Release|x86.Build.0 = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|x64.Build.0 = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Debug|x86.Build.0 = Debug|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|x64.ActiveCfg = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|x64.Build.0 = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|x86.ActiveCfg = Release|Any CPU
+		{BF436ED8-75CD-4F8B-BE52-B358C0E6D971}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

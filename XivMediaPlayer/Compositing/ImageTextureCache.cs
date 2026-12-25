@@ -22,6 +22,12 @@ namespace XivMediaPlayer.Compositing
         private static readonly TimeSpan FailedRetryDelay = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan VideoDownloadTimeout = TimeSpan.FromMinutes(5);
 
+        // Neutral 16:9 texture cached for URLs that can never load again (expired
+        // attachment links, removed images) so the image renders a placeholder
+        // instead of blank space while the dead URL stops being retried.
+        private const int PlaceholderWidth = 96;
+        private const int PlaceholderHeight = 54;
+
         private readonly ITextureProvider _textureProvider;
         private readonly IPluginLog _log;
         private readonly HttpClient _httpClient;
@@ -29,6 +35,7 @@ namespace XivMediaPlayer.Compositing
         private readonly string _bannerVideoCacheRoot;
         private readonly ConcurrentDictionary<string, CachedImage> _cache = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, DateTime> _retryAfterUtc = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, byte> _permanentFailures = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _loading = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _loadingLock = new();
         private DateTime _lastAnimationTickUtc = DateTime.UtcNow;
@@ -71,6 +78,14 @@ namespace XivMediaPlayer.Compositing
 
             string cacheKey = ResolveCacheKey(url, worldScaleX);
             if (_cache.ContainsKey(cacheKey)) return;
+
+            if (_permanentFailures.ContainsKey(cacheKey)) return;
+
+            if (ImageUrlUtility.IsExpiredDiscordAttachment(url, DateTimeOffset.UtcNow))
+            {
+                MarkLoadPermanentlyFailed(cacheKey, url, "Discord attachment link has expired.");
+                return;
+            }
 
             if (_retryAfterUtc.TryGetValue(cacheKey, out var retryAfter) && DateTime.UtcNow < retryAfter)
             {
@@ -133,6 +148,7 @@ namespace XivMediaPlayer.Compositing
             if (url == null) return;
 
             string cacheKey = ResolveCacheKey(url, worldScaleX);
+            _permanentFailures.TryRemove(cacheKey, out _);
             _retryAfterUtc.TryRemove(cacheKey, out _);
             if (_cache.TryRemove(cacheKey, out var cached))
             {
@@ -201,7 +217,26 @@ namespace XivMediaPlayer.Compositing
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 using var cts = new System.Threading.CancellationTokenSource(VideoDownloadTimeout);
                 using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                response.EnsureSuccessStatusCode();
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    int statusCode = (int)response.StatusCode;
+                    string reason = string.IsNullOrWhiteSpace(response.ReasonPhrase)
+                        ? response.StatusCode.ToString()
+                        : response.ReasonPhrase;
+                    string statusMessage = $"server returned HTTP {statusCode} ({reason})";
+
+                    if (IsPermanentHttpFailure(statusCode))
+                    {
+                        MarkLoadPermanentlyFailed(cacheKey, url, statusMessage);
+                    }
+                    else
+                    {
+                        MarkLoadFailed(cacheKey, statusMessage);
+                    }
+
+                    return;
+                }
 
                 var contentType = response.Content.Headers.ContentType?.MediaType;
                 var data = await response.Content.ReadAsByteArrayAsync(cts.Token);
@@ -352,6 +387,58 @@ namespace XivMediaPlayer.Compositing
             {
                 _log.Warning($"Failed to load image texture: {url} ({message})");
             }
+        }
+
+        private static bool IsPermanentHttpFailure(int statusCode)
+        {
+            // The resource is gone or access is denied (e.g. an expired Discord
+            // attachment token); retrying the same URL will not help.
+            return statusCode is 401 or 403 or 404 or 410 or 451;
+        }
+
+        private void MarkLoadPermanentlyFailed(string cacheKey, string url, string message)
+        {
+            if (!_permanentFailures.TryAdd(cacheKey, 0)) return;
+
+            _retryAfterUtc.TryRemove(cacheKey, out _);
+
+            IDalamudTextureWrap? placeholder = CreatePlaceholderTexture();
+            if (placeholder != null)
+            {
+                if (_cache.TryGetValue(cacheKey, out var existing))
+                {
+                    ReleaseGpuResources(existing);
+                }
+
+                _cache[cacheKey] = new CachedImage
+                {
+                    Wrap = placeholder,
+                    Width = PlaceholderWidth,
+                    Height = PlaceholderHeight
+                };
+            }
+
+            _log.Warning($"Failed to load image texture: {url} ({message}) A placeholder will be shown and the link will not be retried until it changes.");
+        }
+
+        private IDalamudTextureWrap? CreatePlaceholderTexture()
+        {
+            var pixels = new byte[PlaceholderWidth * PlaceholderHeight * 4];
+            for (int y = 0; y < PlaceholderHeight; y++)
+            {
+                for (int x = 0; x < PlaceholderWidth; x++)
+                {
+                    bool border = x == 0 || y == 0 || x == PlaceholderWidth - 1 || y == PlaceholderHeight - 1;
+                    byte level = border ? (byte)72 : (byte)40;
+                    int offset = (y * PlaceholderWidth + x) * 4;
+                    pixels[offset] = level;     // B
+                    pixels[offset + 1] = level; // G
+                    pixels[offset + 2] = level; // R
+                    pixels[offset + 3] = 255;   // A
+                }
+            }
+
+            return CreateTextureFromRaw(pixels, PlaceholderWidth, PlaceholderHeight);
         }
 
         private static bool IsLikelyImagePayload(byte[] data, string? contentType)
@@ -558,6 +645,7 @@ namespace XivMediaPlayer.Compositing
             }
 
             _cache.Clear();
+            _permanentFailures.Clear();
             _httpClient.Dispose();
         }
     }
