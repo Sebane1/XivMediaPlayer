@@ -84,6 +84,7 @@ public sealed class AnalysisPipeline
         {
             newReports = UpdateStateFromReports(reports);
             _state.LastAnalyzedUtc = DateTime.UtcNow;
+            ReconcileIssueFrequencies();
         }
 
         bool agentConsulted = false;
@@ -140,6 +141,25 @@ public sealed class AnalysisPipeline
         }
 
         return (DateTime.UtcNow - _state.LastAgentConsultUtc.Value).TotalMinutes >= _config.Opencode.ConsultIntervalMinutes;
+    }
+
+    /// <summary>
+    /// Recomputes each issue's frequency from cumulative fingerprint counts so
+    /// stale or mismatched keys surface as zero-frequency instead of lying.
+    /// </summary>
+    private void ReconcileIssueFrequencies()
+    {
+        foreach (IssueRecord issue in _state.Issues)
+        {
+            if (issue.FingerprintKeys.Count == 0)
+            {
+                continue;
+            }
+
+            int freq = issue.FingerprintKeys.Sum(k =>
+                _state.Fingerprints.TryGetValue(k, out FingerprintStats? stats) ? stats.Count : 0);
+            issue.Frequency = freq;
+        }
     }
 
     private List<DiagnosticReport> LoadReportsInWindow(int windowDays, CancellationToken ct)
@@ -344,16 +364,20 @@ public sealed class AnalysisPipeline
         var sb = new StringBuilder();
         sb.AppendLine("You are triaging error reports submitted by users of XivMediaPlayer, a Windows plugin that adds video players to Final Fantasy XIV (FFXIV).");
         sb.AppendLine();
-        sb.AppendLine($"The digest below aggregates {digest.ReportCount} diagnostic reports covering the recent window. Each fingerprint is a normalized error signature with an occurrence count.");
+        sb.AppendLine("STRICT RULES — read first:");
+        sb.AppendLine("- DO NOT use any tools. Do not read files, do not run commands, do not search the repository.");
+        sb.AppendLine("- The digest below contains everything you need. Answer immediately from the digest alone.");
+        sb.AppendLine("- Copy fingerprint keys verbatim from the backticked strings in the digest table.");
         sb.AppendLine();
-        sb.AppendLine("Repository layout (for grounding hypotheses):");
+        sb.AppendLine($"The digest aggregates {digest.ReportCount} diagnostic reports covering the recent window. Each fingerprint is a normalized error signature with an occurrence count.");
+        sb.AppendLine();
+        sb.AppendLine("Context about the codebase (for grounding hypotheses — do NOT explore it):");
         sb.AppendLine("- MediaPlayerCore/MediaObject.cs — VLC playback per media object (video callbacks into LastFrame buffer, audio callbacks, SABR resume seeks)");
         sb.AppendLine("- MediaPlayerCore/MediaManager.cs — stream lifecycle, volumes, error aggregation");
-        sb.AppendLine("- MediaPlayerCore/StreamProxy.cs — local stream proxy");
+        sb.AppendLine("- MediaPlayerCore/StreamProxy.cs — local stream proxy (127.0.0.1 proxy_media URLs in errors come from here)");
         sb.AppendLine("- MediaPlayerCore/FFmpegMediaObject.cs — ffmpeg-based playback (emulation mode)");
         sb.AppendLine("- MediaPlayerCore/YtDlp/YtDlpManager.cs — yt-dlp integration, YouTube SABR buffering");
         sb.AppendLine("- XivMediaPlayer/Plugin.cs — Dalamud plugin entry point, UI, commands");
-        sb.AppendLine("- XivMediaPlayer/Compositing/* — in-game 3D rendering of video");
         sb.AppendLine("- XivMediaPlayer.Server — report collection server (writes these DiagnosticReports files)");
         sb.AppendLine();
         sb.AppendLine("Task: condense the digest into the most common underlying errors (at most 8 issues).");
@@ -365,7 +389,7 @@ public sealed class AnalysisPipeline
         sb.AppendLine();
         sb.AppendLine($"Rules:");
         sb.AppendLine($"- Every fingerprint with count >= {_config.Analysis.MinCountForIssue} must be covered by exactly one issue (its key listed verbatim in fingerprintKeys).");
-        sb.AppendLine("- fingerprintKeys must be copied verbatim from the backticked fingerprint strings in the digest.");
+        sb.AppendLine("- fingerprintKeys must be copied VERBATIM from the full backticked key under each '### N.' heading in the 'Fingerprint details' section — NOT from the summary table (table cells may be truncated with '...').");
         sb.AppendLine("- severity: high = media cannot play / plugin crashes; medium = degraded experience; low = cosmetic or rare.");
         sb.AppendLine();
         sb.AppendLine("=== DIGEST ===");
@@ -443,13 +467,25 @@ public sealed class AnalysisPipeline
             existing.LastReportedUtc = DateTime.UtcNow;
             existing.Source ??= "agent";
 
-            // Union fingerprint keys; drop keys no longer present in the digest.
+            // Union fingerprint keys, resolving each agent-supplied key to the
+            // canonical digest key (agents sometimes copy truncated table cells).
             var merged = new List<string>(existing.FingerprintKeys);
-            foreach (string key in ai.FingerprintKeys)
+            foreach (string rawKey in ai.FingerprintKeys)
             {
-                if (!merged.Contains(key, StringComparer.Ordinal))
+                string? canonical = ResolveFingerprintKey(rawKey, countsByKey);
+                if (canonical == null)
                 {
-                    merged.Add(key);
+                    _log.Warning($"Agent key for [{ai.Id}] did not match any digest fingerprint: '{Truncate(rawKey, 120)}'");
+                    canonical = rawKey;
+                }
+                else if (!string.Equals(canonical, rawKey, StringComparison.Ordinal))
+                {
+                    _log.Debug($"Resolved agent key to canonical fingerprint: '{Truncate(rawKey, 80)}' -> '{Truncate(canonical, 80)}'");
+                }
+
+                if (!merged.Contains(canonical, StringComparer.Ordinal))
+                {
+                    merged.Add(canonical);
                 }
             }
 
@@ -464,6 +500,40 @@ public sealed class AnalysisPipeline
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Maps an agent-supplied fingerprint key onto a canonical digest key.
+    /// Handles exact matches, truncated copies (table cells end in "..."), and prefixes.
+    /// </summary>
+    private static string? ResolveFingerprintKey(string agentKey, Dictionary<string, int> countsByKey)
+    {
+        if (countsByKey.ContainsKey(agentKey))
+        {
+            return agentKey;
+        }
+
+        string candidate = agentKey.TrimEnd();
+        if (candidate.EndsWith("...", StringComparison.Ordinal))
+        {
+            candidate = candidate[..^3].TrimEnd();
+        }
+
+        if (candidate.Length == 0)
+        {
+            return null;
+        }
+
+        foreach (string key in countsByKey.Keys)
+        {
+            if (key.StartsWith(candidate, StringComparison.Ordinal)
+                || candidate.StartsWith(key, StringComparison.Ordinal))
+            {
+                return key;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Fallback issue generation when the agent is unavailable: one issue per hot category.</summary>

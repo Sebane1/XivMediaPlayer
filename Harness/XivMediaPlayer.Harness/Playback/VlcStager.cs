@@ -80,7 +80,7 @@ public static class VlcStager
     {
         var candidates = new List<string>();
 
-        // 1. NuGet package cache (VideoLAN.LibVLC.Windows).
+        // 1. NuGet package cache (VideoLAN.LibVLC.Windows): runtime lives in build\x64 (or runtimes\win-x64\native).
         string nugetRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".nuget", "packages", "videolan.libvlc.windows");
@@ -88,6 +88,7 @@ public static class VlcStager
         {
             foreach (string versionDir in Directory.EnumerateDirectories(nugetRoot))
             {
+                candidates.Add(Path.Combine(versionDir, "build", "x64"));
                 candidates.Add(Path.Combine(versionDir, "runtimes", "win-x64", "native"));
             }
         }

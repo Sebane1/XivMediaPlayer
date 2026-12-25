@@ -45,6 +45,8 @@ public static class ErrorFingerprinter
 
     private static readonly Regex NumberRegex = new(@"\b\d+\b", RegexOptions.Compiled);
 
+    private static readonly Regex AnsiEscapeRegex = new(@"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", RegexOptions.Compiled);
+
     private static readonly (string Category, string[] Patterns)[] CategoryRules =
     {
         ("ytdlp", new[] { "yt-dlp", "ytdlp", "youtube", "sabr", "stream url", "format requested", "helper" }),
@@ -97,6 +99,9 @@ public static class ErrorFingerprinter
         string firstLine = entry.Split('\n')[0];
         string text = firstLine.Trim();
 
+        // Strip ANSI escape sequences (terminal colors from embedded tool output);
+        // they are noise and make keys impossible to copy verbatim.
+        text = AnsiEscapeRegex.Replace(text, string.Empty);
         text = TimestampPrefix.Replace(text, string.Empty);
         text = PipeLevels.Replace(text, " ");
         text = BracketTags.Replace(text, " ");

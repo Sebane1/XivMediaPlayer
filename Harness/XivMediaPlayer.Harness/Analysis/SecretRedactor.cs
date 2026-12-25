@@ -34,6 +34,10 @@ public static class SecretRedactor
         @"(?i)\btarget=[A-Za-z0-9%+=_\-.]+",
         RegexOptions.Compiled);
 
+    private static readonly Regex AnsiEscapeRegex = new(
+        @"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)",
+        RegexOptions.Compiled);
+
     private static readonly Regex LongBlobRegex = new(
         @"\b[A-Za-z0-9+/]{120,}={0,2}\b",
         RegexOptions.Compiled);
@@ -46,6 +50,7 @@ public static class SecretRedactor
         }
 
         string result = text;
+        result = AnsiEscapeRegex.Replace(result, string.Empty);
         result = CookieRegex.Replace(result, "cookie=[redacted]");
         result = TokenRegex.Replace(result, "$1=[redacted]");
         result = BearerRegex.Replace(result, "Bearer [redacted]");
