@@ -212,8 +212,10 @@ public sealed class FixPipeline
                 attempt.Summary = "Verification disabled.";
             }
 
-            // 5. Determine outcome.
-            bool success = attempt.AgentSucceeded && attempt.BuildSucceeded;
+            // 5. Determine outcome: agent + build must pass, and a playtest that
+            //    actually ran must pass too (skipped playtests do not block).
+            bool playtestGate = attempt.PlaytestSkipped || attempt.PlaytestSucceeded;
+            bool success = attempt.AgentSucceeded && attempt.BuildSucceeded && playtestGate;
 
             // 5a. Merge verified fixes into the integration branch for human review.
             //     Nothing ever reaches baseRef/main automatically.
@@ -238,8 +240,9 @@ public sealed class FixPipeline
             string integrationNote = attempt.MergedToIntegration
                 ? $" Merged into '{_config.AutoFix.IntegrationBranch}' for review."
                 : string.Empty;
+            string verifiedNote = attempt.PlaytestSkipped ? "build OK" : "build + playtest OK";
             string summary = success
-                ? $"Fix committed to {branch ?? "main working tree"}; build OK.{integrationNote} Review the diff at {attemptDir}\\diff.patch"
+                ? $"Fix committed to {branch ?? "main working tree"}; {verifiedNote}.{integrationNote} Review the diff at {attemptDir}\\diff.patch"
                 : $"Fix cycle incomplete ({attempt.Summary}). Artifacts: {attemptDir}";
 
             _log.Info(summary);
@@ -353,20 +356,23 @@ public sealed class FixPipeline
         sb.AppendLine();
         sb.AppendLine("## Rules");
         sb.AppendLine("1. Investigate before editing: find the actual code path involved (search for the error strings, read the surrounding logic).");
-        sb.AppendLine("2. Make the smallest targeted fix consistent with existing code style. No unrelated refactors, no new package dependencies.");
-        sb.AppendLine("3. Never launch FFXIV or any game. Never modify files outside this worktree. Do not modify Harness/XivMediaPlayer.Harness (the test harness itself).");
-        sb.AppendLine("4. Build every project you change:");
+        sb.AppendLine("2. Reproduce the failure BEFORE fixing it. Use the issue's reproHint and the headless playtest tooling where possible:");
+        sb.AppendLine("   - dotnet build Harness/XivMediaPlayer.Harness/XivMediaPlayer.Harness.csproj -c Debug");
+        sb.AppendLine("   - dotnet run --project Harness/XivMediaPlayer.Harness -- playtest <source>   (local file, URL, or HLS; add --live for streams)");
+        sb.AppendLine("   Record the observed failure (surfaced errors, missing frames, wrong state). If the issue genuinely cannot be reproduced without the game, say so explicitly in your summary.");
+        sb.AppendLine("3. Make the smallest targeted fix consistent with existing code style. No unrelated refactors, no new package dependencies.");
+        sb.AppendLine("4. Never launch FFXIV or any game. Never modify files outside this worktree. Do not modify Harness/XivMediaPlayer.Harness (the test harness itself).");
+        sb.AppendLine("5. Build every project you change:");
         sb.AppendLine("   - dotnet build MediaPlayerCore/MediaPlayerCore.csproj -c Debug");
         sb.AppendLine("   - dotnet build XivMediaPlayer/XivMediaPlayer.csproj -c Debug   (if plugin code changed; Dalamud SDK dev hooks are installed)");
         sb.AppendLine("   - dotnet build XivMediaPlayer.Server/XivMediaPlayer.Server.csproj -c Debug   (if server code changed)");
-        sb.AppendLine("5. Verify playback-related changes headlessly (no game required):");
-        sb.AppendLine("   - dotnet build Harness/XivMediaPlayer.Harness/XivMediaPlayer.Harness.csproj -c Debug");
-        sb.AppendLine("   - dotnet run --project Harness/XivMediaPlayer.Harness -- selftest");
-        sb.AppendLine("   The playtest drives MediaPlayerCore directly (VLC decode → frame callbacks) and reports JSON metrics; selftest also exercises a synthetic failure path.");
-        sb.AppendLine("6. When done: git add -A && git commit -m \"<short plain description of the fix>\". Keep the message brief and natural, like a normal developer would write. Do not mention the harness, issue ids, or automation in the commit message.");
-        sb.AppendLine("7. If you cannot fully verify, still commit the fix and state clearly in your final summary what remains unverified.");
+        sb.AppendLine("6. Confirm the fix headlessly BEFORE committing:");
+        sb.AppendLine("   - Re-run the reproduction from step 2 and show the issue is gone (same source, expected behavior now).");
+        sb.AppendLine("   - Run the generic regression: dotnet run --project Harness/XivMediaPlayer.Harness -- selftest");
+        sb.AppendLine("7. Only commit once step 6 passes: git add -A && git commit -m \"<short plain description of the fix>\". Keep the message brief and natural, like a normal developer would write. Do not mention the harness, issue ids, or automation in the commit message.");
+        sb.AppendLine("8. If you cannot fully verify, still commit the fix and state clearly in your final summary what remains unverified.");
         sb.AppendLine();
-        sb.AppendLine("Finish by printing a short summary: root cause, files changed, verification performed.");
+        sb.AppendLine("Finish by printing a short summary: root cause, files changed, reproduction evidence before vs. after the fix (or why headless reproduction was impossible), and verification performed.");
         return sb.ToString();
     }
 

@@ -67,11 +67,13 @@ Auto-fix is controlled by the `autoFix` section of `harness.json`
 For the top open issue (or `--issue <id>`):
 
 1. Creates an isolated git worktree + branch `harness/fix-<issue>` from `baseRef`.
-2. Runs an opencode agent inside the worktree with the issue context.
+2. Runs an opencode agent inside the worktree with the issue context. The agent must
+   reproduce the issue headlessly *before* fixing it, then re-run the reproduction to
+   confirm the fix and only commit once it passes (red-green).
 3. Captures the diff (`diff.patch`, `changed-files.txt`) under
    `Harness/artifacts/fixes/<issue>/attempt-NNN/`.
 4. Verifies: builds affected projects, then runs `selftest` (headless playback).
-5. When the fix is verified (agent OK + build OK), merges the fix branch into the
+5. When the fix is verified (agent OK + build OK + playtest OK), merges the fix branch into the
    **`Log-Investigated-Issues`** integration branch (created from `baseRef` on first use,
    managed in `.worktrees/integration-Log-Investigated-Issues`). Conflicts abort the merge
    and leave the fix branch intact.
