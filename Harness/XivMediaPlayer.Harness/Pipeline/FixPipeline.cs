@@ -326,7 +326,7 @@ public sealed class FixPipeline
         }
 
         GitResult merge = await GitWorktree.RunAsync(integrationPath,
-            $"merge --no-ff \"{fixBranch}\" -m \"Merge fix for {issueId}\"").ConfigureAwait(false);
+            $"merge --no-ff \"{fixBranch}\" -m \"Merge fix\"").ConfigureAwait(false);
 
         await File.WriteAllTextAsync(Path.Combine(attemptDir, "merge-output.txt"), merge.Combined, ct).ConfigureAwait(false);
 
