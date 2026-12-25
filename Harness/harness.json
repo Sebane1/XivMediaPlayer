@@ -4,7 +4,9 @@
     "searchPattern": "*.log",
     "pollSeconds": 30,
     "debounceMs": 2000,
-    "processExistingOnStart": false
+    "processExistingOnStart": false,
+    "archiveReviewed": true,
+    "archiveDirectory": null
   },
   "analysis": {
     "windowDays": 30,

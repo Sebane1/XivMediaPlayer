@@ -31,6 +31,25 @@ After building the digest the harness consults the opencode agent
 `Harness/artifacts/state.json`. If the agent is unavailable or returns unparseable
 output, a heuristic category-grouping fallback is used instead.
 
+After a successful run, reports that have been reviewed are moved out of the watch
+directory (see `archive` below).
+
+### `archive` — move reviewed logs
+
+Reports tracked as processed in `state.json` are moved from the watch directory into
+an archive directory — automatically after each `analyze`/`watch` run when
+`logs.archiveReviewed` is true (the default), or on demand:
+
+```powershell
+dotnet run --project Harness/XivMediaPlayer.Harness -- archive --dry-run
+dotnet run --project Harness/XivMediaPlayer.Harness -- archive
+```
+
+Default archive directory: `<logs directory>\reviewed` (override with
+`logs.archiveDirectory`). Files that changed since they were reviewed are left in
+place so they get re-analyzed. Cumulative fingerprint counts live in `state.json`,
+so archiving does not lose history.
+
 ### `watch` — continuous mode
 
 Polls the report directory (debounced), re-analyzes when new reports arrive, consults
@@ -104,7 +123,7 @@ dotnet run --project Harness/XivMediaPlayer.Harness -- selftest --json artifacts
 
 | Section | Keys |
 |---|---|
-| `logs` | `directory`, `searchPattern`, `pollSeconds`, `debounceMs`, `processExistingOnStart` |
+| `logs` | `directory`, `searchPattern`, `pollSeconds`, `debounceMs`, `processExistingOnStart`, `archiveReviewed`, `archiveDirectory` |
 | `analysis` | `windowDays`, `topErrorCount`, `minCountForIssue`, `maxPromptBytes` |
 | `opencode` | `binary`, `model`, `agent`, `autoApprove`, `archiveSessions`, timeouts, `consultIntervalMinutes` |
 | `autoFix` | `enabled`, `minSeverity`, `maxAttemptsPerIssue`, `useWorktree`, `baseRef`, `verify`, `integrationBranch` |

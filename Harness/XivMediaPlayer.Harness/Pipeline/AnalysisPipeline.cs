@@ -112,6 +112,15 @@ public sealed class AnalysisPipeline
         if (options.UpdateState)
         {
             _state.Save(_config.StateFilePath);
+
+            if (_config.Logs.ArchiveReviewed)
+            {
+                int archived = ReportArchiver.ArchiveProcessed(_config, _state, _log);
+                if (archived > 0)
+                {
+                    _log.Info($"Archived {archived} reviewed report(s) to {ReportArchiver.ResolveArchiveDirectory(_config)}.");
+                }
+            }
         }
 
         List<IssueRecord> openIssues = _state.Issues

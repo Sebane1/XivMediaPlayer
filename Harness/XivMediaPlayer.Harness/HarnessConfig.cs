@@ -118,6 +118,12 @@ public sealed class LogConfig
 
     /// <summary>Whether the initial sweep treats pre-existing files as new (true) or just baselines them (false).</summary>
     public bool ProcessExistingOnStart { get; set; } = false;
+
+    /// <summary>Move reports to this directory once they have been analyzed (default: &lt;Directory&gt;\reviewed).</summary>
+    public string? ArchiveDirectory { get; set; }
+
+    /// <summary>Automatically archive reviewed reports after analyze/watch runs.</summary>
+    public bool ArchiveReviewed { get; set; } = true;
 }
 
 public sealed class AnalysisConfig

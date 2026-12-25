@@ -43,6 +43,7 @@ public static class Program
             return command switch
             {
                 "analyze" => await RunAnalyzeAsync(config, log, rest, cts.Token),
+                "archive" => RunArchive(config, log, rest),
                 "watch" => await RunWatchAsync(config, log, cts.Token),
                 "fix" => await RunFixAsync(config, log, rest, cts.Token),
                 "playtest" => await RunPlaytestAsync(config, log, rest, cts.Token),
@@ -93,6 +94,10 @@ Commands:
     --markdown PATH        Digest markdown output path.
     --json PATH            Digest JSON output path.
 
+  archive                Move already-reviewed reports to the archive directory
+                         (default <logs directory>\reviewed; see logs.archiveDirectory).
+    --dry-run              Only report what would be moved.
+
   watch                  Continuously watch the report directory and re-analyze.
                          (Optional auto-fix per harness.json autofix section.)
 
@@ -138,6 +143,18 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
         }
 
         return null;
+    }
+
+    private static int RunArchive(HarnessConfig config, HarnessLogger log, string[] args)
+    {
+        bool dryRun = args.Contains("--dry-run");
+        HarnessState state = HarnessState.Load(config.StateFilePath);
+        int moved = ReportArchiver.ArchiveProcessed(config, state, log, dryRun);
+        string archiveDir = ReportArchiver.ResolveArchiveDirectory(config);
+        log.Info(dryRun
+            ? $"Dry run: {moved} report(s) would be archived to {archiveDir}."
+            : $"Archived {moved} report(s) to {archiveDir}.");
+        return 0;
     }
 
     private static async Task<int> RunAnalyzeAsync(HarnessConfig config, HarnessLogger log, string[] args, CancellationToken ct)
