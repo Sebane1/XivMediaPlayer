@@ -226,6 +226,13 @@ public sealed class RemoteConfig
 
     /// <summary>How often watch mode checks the share for new reports (seconds).</summary>
     public int PollSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Skip share files written more recently than this (seconds): a file still being
+    /// written would be copied in a partial state and never re-pulled. Too-fresh files
+    /// are picked up on a later pull cycle.
+    /// </summary>
+    public int MinAgeSeconds { get; set; } = 30;
 }
 
 public sealed class BasaltConfig

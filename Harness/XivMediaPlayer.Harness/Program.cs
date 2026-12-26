@@ -195,7 +195,8 @@ Config: Harness/harness.json (or --config PATH). Artifacts land in Harness/artif
 
         log.Info($"Pulled {outcome.Copied.Count} new report(s) from share " +
                  $"(scanned {outcome.Scanned}: {outcome.SkippedKnown} already processed, " +
-                 $"{outcome.SkippedArchived} archived, {outcome.SkippedStaged} already staged).");
+                 $"{outcome.SkippedArchived} archived, {outcome.SkippedStaged} already staged, " +
+                 $"{outcome.SkippedFresh} too fresh).");
         foreach (string copied in outcome.Copied)
         {
             log.Info($"  {Path.GetFileName(copied)}");

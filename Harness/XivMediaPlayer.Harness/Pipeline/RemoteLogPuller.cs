@@ -23,6 +23,9 @@ public static class RemoteLogPuller
         /// <summary>Share files skipped because the same name is already in the reviewed archive.</summary>
         public int SkippedArchived { get; set; }
 
+        /// <summary>Share files skipped because they were written too recently (possibly mid-write).</summary>
+        public int SkippedFresh { get; set; }
+
         /// <summary>Total share files examined.</summary>
         public int Scanned { get; set; }
 
@@ -81,19 +84,31 @@ public static class RemoteLogPuller
             return outcome;
         }
 
+        DateTime freshCutoff = DateTime.UtcNow.AddSeconds(-Math.Max(0, config.Remote.MinAgeSeconds));
+
         foreach (string remote in remoteFiles)
         {
             outcome.Scanned++;
             string name = Path.GetFileName(remote);
 
-            long length;
+            FileInfo info;
             try
             {
-                length = new FileInfo(remote).Length;
+                info = new FileInfo(remote);
             }
             catch (Exception ex)
             {
                 log.Warning($"Cannot stat '{name}' on share: {ex.Message}");
+                continue;
+            }
+
+            long length = info.Length;
+
+            // Skip files that may still be mid-write; a later pull cycle picks them up.
+            // (Share mtimes come from the server's clock; LAN drift is negligible here.)
+            if (info.LastWriteTimeUtc > freshCutoff)
+            {
+                outcome.SkippedFresh++;
                 continue;
             }
 
