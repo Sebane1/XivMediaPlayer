@@ -18,6 +18,7 @@ public sealed class ReportWatcher : IDisposable
     private readonly Action<string> _log;
 
     private readonly Dictionary<string, long> _announcedLengths = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string>? _startupFiles;
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
@@ -41,8 +42,33 @@ public sealed class ReportWatcher : IDisposable
 
     public void Start()
     {
+        _startupFiles = SnapshotExisting();
         _cts = new CancellationTokenSource();
         _loop = Task.Run(() => LoopAsync(_cts.Token));
+    }
+
+    private HashSet<string> SnapshotExisting()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (Directory.Exists(_directory))
+            {
+                foreach (string file in Directory.EnumerateFiles(_directory, _searchPattern, SearchOption.TopDirectoryOnly))
+                {
+                    set.Add(file);
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // Directory momentarily unavailable, treat as empty.
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return set;
     }
 
     private async Task LoopAsync(CancellationToken ct)
@@ -105,9 +131,10 @@ public sealed class ReportWatcher : IDisposable
             if (firstSeen)
             {
                 _announcedLengths[file] = info.Length;
-                if (!_processExistingOnStart)
+                bool existedAtStart = _startupFiles != null && _startupFiles.Contains(file);
+                if (existedAtStart && !_processExistingOnStart)
                 {
-                    continue; // Baseline existing files without emitting.
+                    continue; // Quietly baseline files that were already there at startup.
                 }
             }
             else if (_announcedLengths[file] == info.Length)

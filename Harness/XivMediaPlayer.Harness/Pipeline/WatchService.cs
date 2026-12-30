@@ -63,7 +63,7 @@ public sealed class WatchService
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(10, _config.Logs.PollSeconds)));
         while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
         {
-            // Remote share pulls stage new files into the watch directory; the local
+            // Remote share pulls stage new files into the watch directory, the local
             // watcher picks them up on its next sweep, so no extra bookkeeping here.
             TryPullRemote();
 
@@ -139,7 +139,7 @@ public sealed class WatchService
 
             if (outcome.Copied.Count > 0)
             {
-                _log.Info($"Remote pull: {outcome.Copied.Count} new report(s) staged from {_config.Remote.SharePath}.");
+                _log.Info($"Remote pull: {outcome.Copied.Count} new report(s) staged from {_config.Remote.SharePath}; the local watcher will pick them up on its next sweep.");
             }
         }
         catch (Exception ex)
